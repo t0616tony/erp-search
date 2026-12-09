@@ -4,7 +4,7 @@
 以及廠商、品項、倉庫、人員、部門，點一筆就能沿著上下游關聯一路跳。**只讀取，不會修改 ERP。**
 
 ## 下載與使用
-1. 到右邊 **Releases** 下載最新的 `ERP搜尋.zip`。
+1. **直接下載最新版：https://github.com/t0616tony/erp-search/releases/latest/download/ERP-search.zip**
 2. 解壓縮後雙擊 `ERP搜尋.exe`（不用安裝 Python／Java）。
 3. 第一次開啟輸入**自己的 ERP 帳號密碼**，會用 Windows 加密只存在自己電腦。
 4. 需在公司內網或 VPN。詳細操作見 `使用說明.txt`。
