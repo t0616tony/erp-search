@@ -3,19 +3,34 @@
 直接查公司 ERP（AS/400 DB2）的請購、物料請購、採購、物料採購、採購變更、收驗、庫存異動、請款、付款，
 以及廠商、品項、倉庫、人員、部門，點一筆就能沿著上下游關聯一路跳。**只讀取，不會修改 ERP。**
 
-## 下載與使用
+## 電腦版（Windows）
 1. **直接下載最新版：https://github.com/t0616tony/erp-search/releases/latest/download/ERP-search.zip**
 2. 解壓縮後雙擊 `ERP搜尋.exe`（不用安裝 Python／Java）。
 3. 第一次開啟輸入**自己的 ERP 帳號密碼**，會用 Windows 加密只存在自己電腦。
 4. 需在公司內網或 VPN。詳細操作見 `使用說明.txt`。
 
+## 手機版（Android）
+1. **用手機開這個連結下載安裝檔：https://github.com/t0616tony/erp-search/releases/latest/download/ERP-search.apk**
+2. 點下載好的 `ERP-search.apk` 安裝。第一次會問「是否允許這個來源安裝應用程式」，選允許（公司內部 App，沒有上架 Google Play）。
+3. 打開「ERP搜尋」，輸入**自己的 ERP 帳號密碼**（用 Android 金鑰庫加密，只存在自己手機）。
+4. 手機要連**公司 Wi-Fi 或 VPN** 才查得到。功能和電腦版相同：搜尋、看單據內容、點關聯跳轉、返回鍵回上一張、匯出 CSV。
+- 需要 Android 8.0 以上。**iPhone 目前不支援**（iOS 不能自行安裝非 App Store 的 App）。
+
 ## 關聯
 - 事務：請購 → 採購 → 收驗 → 請款 → 付款
 - 物料：物料請購 → 物料採購（↔ 採購變更）→ 進貨/庫存異動 → 請款 → 付款
 
-## 從原始碼建置
+## 從原始碼建置（電腦版）
 需要 Python 3.11（`pip install pyinstaller`）與 ERP 自動登入附的 JDK／jt400（`C:\ProgramData\ARTS_AutoLogin\jdbc`）：
 ```powershell
 pwsh -File build.ps1 -Python <python.exe 路徑>
 ```
 產出 `dist\ERP搜尋\` 與 `dist\ERP搜尋.zip`。
+
+## 從原始碼建置（手機版）
+需要 Android SDK（`platforms;android-34`、`build-tools;34.0.0`）與同一份 JDK／jt400，不用 Gradle：
+```powershell
+pwsh -File android\build-android.ps1 -Version 1.1 -Code 2
+```
+產出 `dist\ERP-search.apk`。搜尋邏輯在 `android/assets/erp.js`，是 `src/erp_live.py` 的逐行移植，兩邊要一起改。
+簽章金鑰在 `%USERPROFILE%\.erp-search\`（不進 git）。之後發新版要用同一把金鑰，手機才能直接覆蓋更新。

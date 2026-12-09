@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ERP搜尋</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#1d2330;--sub:#667085;--line:#e3e6eb;--acc:#1f5fad;--acc-fg:#fff;--warn:#b42318;--chip:#e8eef7}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2229;--fg:#e6e8eb;--sub:#98a2b3;--line:#2c333d;--acc:#5b9bf0;--acc-fg:#0b1220;--warn:#f97066;--chip:#24344d}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,"Noto Sans TC",sans-serif;-webkit-text-size-adjust:100%}
+button,input,select{font:inherit;color:inherit}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 12px 8px}
+.row{display:flex;gap:8px;align-items:center}
+.row+.row{margin-top:8px}
+input,select{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 10px;min-width:0}
+#q{flex:1}
+.btn{border:0;border-radius:10px;padding:9px 14px;background:var(--acc);color:var(--acc-fg);font-weight:600;white-space:nowrap}
+.btn:disabled{opacity:.45}
+.ghost{background:transparent;color:var(--acc);border:1px solid var(--line);font-weight:500}
+select{flex:1}
+#more{display:none}
+#more.on{display:block}
+#more .row input{flex:1}
+#status{font-size:13px;color:var(--sub);margin-top:6px;min-height:18px}
+#status.err{color:var(--warn)}
+main{padding:8px 10px 40px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 8px;cursor:pointer}
+.item:active{opacity:.7}
+.top{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--sub);margin-bottom:2px}
+.tag{background:var(--chip);color:var(--acc);border-radius:6px;padding:1px 7px;font-size:12px;font-weight:600}
+.ttl{word-break:break-all}
+#detail{display:none}
+.dhead{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.dhead h2{font-size:17px;margin:0;flex:1;word-break:break-all}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:12px}
+td{padding:7px 10px;border-top:1px solid var(--line);vertical-align:top;word-break:break-all}
+tr:first-child td{border-top:0}
+td.k{color:var(--sub);white-space:nowrap;width:1%}
+h3{font-size:14px;color:var(--sub);margin:14px 2px 8px;font-weight:600}
+.empty{color:var(--sub);text-align:center;padding:30px 10px}
+#dlg{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:flex-start;justify-content:center;z-index:20;padding:40px 14px}
+#dlg.on{display:flex}
+.box{background:var(--card);border-radius:14px;padding:16px;width:100%;max-width:420px}
+.box h2{margin:0 0 8px;font-size:18px}
+.box p{margin:0 0 10px;font-size:14px;color:var(--sub)}
+.box label{display:block;font-size:13px;color:var(--sub);margin:10px 0 4px}
+.box input{width:100%}
+.box .why{color:var(--warn);font-size:14px}
+.box .row{justify-content:flex-end;margin-top:14px}
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <input id="q" type="search" enterkeyhint="search" placeholder="單號、品名、廠商、人名…（空白分隔多個）" autocomplete="off">
+    <button class="btn" id="go" disabled>搜尋</button>
+  </div>
+  <div class="row">
+    <select id="ty"></select>
+    <select id="lim"><option>100</option><option selected>300</option><option>1000</option><option value="0">不限</option></select>
+    <button class="btn ghost" id="tgl">條件</button>
+    <button class="btn ghost" id="acct" title="ERP 帳密">⚙</button>
+  </div>
+  <div id="more">
+    <div class="row"><input id="d1" type="date" aria-label="開始日期"><span>～</span><input id="d2" type="date" aria-label="結束日期"></div>
+    <div class="row"><input id="ex" placeholder="排除的字" autocomplete="off"><button class="btn ghost" id="csv">匯出 CSV</button><button class="btn ghost" id="clr">清除</button></div>
+  </div>
+  <div id="status">啟動中…</div>
+</header>
+<main>
+  <section id="list"></section>
+  <section id="detail"></section>
+</main>
+<div id="dlg"><div class="box">
+  <h2>ERP 帳號密碼</h2>
+  <div class="why" id="why"></div>
+  <p>請輸入你自己的 ERP 帳號密碼（與登入 ERP 相同）。只會加密存在這支手機。連續輸錯可能讓 ERP 帳號被鎖，請小心輸入。</p>
+  <label for="u">帳號</label><input id="u" autocomplete="username" autocapitalize="characters">
+  <label for="p">密碼</label><input id="p" type="password" autocomplete="current-password">
+  <label for="h">ERP 主機（一般不用改）</label><input id="h" inputmode="url">
+  <div class="row"><button class="btn ghost" id="cancel">取消</button><button class="btn" id="ok">儲存並連線</button></div>
+</div></div>
+<script src="erp.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const say = (s, err) => { $('status').textContent = s; $('status').className = err ? 'err' : ''; };
+const hasNative = typeof Native !== 'undefined';
+
+// ---------------- 與 Android 端的橋接：q(sql, max) → Promise<[{欄:值}]>
+const pending = new Map(); let qid = 0;
+window.Native_done = (id, ok) => {
+  const p = pending.get(id); pending.delete(id); const s = Native.take(id);
+  if (!p) return;
+  if (!ok) { p.rej(new Error(s)); return; }
+  const lines = s.split('\n'), cols = lines[0].split('\t');
+  p.res(lines.slice(1).map(l => { const v = l.split('\t'), o = {}; cols.forEach((c, i) => o[c] = v[i] ?? ''); return o; }));
+};
+const q = (sql, mx = 0) => new Promise((res, rej) => { const id = 'q' + (++qid); pending.set(id, { res, rej }); Native.query(id, sql, mx); });
+
+let live = null, seq = 0, lastRows = [];
+const stack = [];   // 單據內容的瀏覽紀錄（返回鍵用）
+
+window.Native_conn = async (state, msg) => {
+  if (state === 'needcred') { say('請先設定 ERP 帳號密碼'); askCred(''); return; }
+  if (state === 'loginfail') { say('ERP 登入失敗', true); askCred('ERP 登入失敗：' + msg); return; }
+  if (state === 'err') { say(msg.startsWith('連不上') ? msg : '連不上 ERP：' + msg + '（請確認連公司 Wi-Fi 或 VPN）', true); $('go').disabled = true; return; }
+  try {
+    live = await ErpLive.Live.create(q, s => say(s));
+    $('go').disabled = false;
+    say('已連線 ERP（即時、唯讀）。可輸入多個關鍵字，用空白分隔');
+  } catch (e) { say('載入主檔失敗：' + e.message, true); }
+};
+
+function connect() { live = null; $('go').disabled = true; say('連線 ERP 中…（只讀，不會修改資料）'); Native.connect(); }
+
+function askCred(why) {
+  $('why').textContent = why || '';
+  $('u').value = Native.getUser(); $('p').value = ''; $('h').value = Native.getHost();
+  $('dlg').classList.add('on');
+  ($('u').value ? $('p') : $('u')).focus();
+}
+$('cancel').onclick = () => $('dlg').classList.remove('on');
+$('ok').onclick = () => {
+  const u = $('u').value.trim(), p = $('p').value;
+  if (!u || !p) return;
+  $('dlg').classList.remove('on'); $('p').value = '';
+  live = null; $('go').disabled = true; say('連線 ERP 中…（只讀，不會修改資料）');
+  Native.saveCred(u, p, $('h').value.trim());
+};
+$('p').addEventListener('keydown', e => { if (e.key === 'Enter') $('ok').click(); });
+$('acct').onclick = () => askCred('');
+
+// ---------------- 搜尋
+$('ty').innerHTML = ['全部'].concat(ErpLive.ALL_TYPES).map(t => `<option>${t}</option>`).join('');
+$('tgl').onclick = () => $('more').classList.toggle('on');
+const nd = s => (s || '').replace(/-/g, '');
+function args() { return [$('q').value.trim(), $('ty').value, $('ex').value.trim(), nd($('d1').value), nd($('d2').value)]; }
+
+async function search() {
+  if (!live) return;
+  const [text, ty, ex, d1, d2] = args();
+  if (!text && !(d1 || d2)) { say('請輸入關鍵字或日期區間'); return; }
+  $('q').blur();
+  const my = ++seq, t0 = Date.now(), lim = parseInt($('lim').value, 10);
+  say('查詢 ERP 中…');
+  try {
+    const { rows, more } = await live.search(text, ty, ex, d1, d2, lim);
+    if (my !== seq) return;
+    lastRows = rows; stack.length = 0; showList();
+    let msg = `找到 ${rows.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`;
+    if (more.length) msg += `；${more.join('、')} 超過上限，只列最新`;
+    say(msg);
+  } catch (e) { if (my === seq) say('查詢失敗：' + e.message, true); }
+}
+$('go').onclick = search;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+$('ex').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+$('clr').onclick = () => { for (const id of ['q', 'd1', 'd2', 'ex']) $(id).value = ''; $('ty').value = '全部'; lastRows = []; stack.length = 0; showList(); say('已清除'); };
+
+function itemHtml(r, extra = '') {
+  return `<div class="item" data-id="${esc(r.id)}"><div class="top">${extra}<span class="tag">${esc(r.ntype)}</span><span>${esc(r.dt)}</span></div><div class="ttl">${esc(r.title)}</div></div>`;
+}
+function showList() {
+  $('detail').style.display = 'none'; $('list').style.display = '';
+  $('list').innerHTML = lastRows.length ? lastRows.map(r => itemHtml(r)).join('') : '<div class="empty">輸入關鍵字後按「搜尋」</div>';
+  window.scrollTo(0, listScroll);
+}
+let listScroll = 0;
+$('list').addEventListener('click', e => { const it = e.target.closest('.item'); if (it) { listScroll = window.scrollY; openNode(it.dataset.id, true); } });
+$('detail').addEventListener('click', e => {
+  if (e.target.id === 'back') { goBack(); return; }
+  const it = e.target.closest('.item'); if (it) openNode(it.dataset.id, true);
+});
+
+// ---------------- 單據內容＋關聯
+async function openNode(id, push) {
+  if (!live || !id) return;
+  if (push) stack.push(id);
+  const my = ++seq, t0 = Date.now();
+  $('list').style.display = 'none'; $('detail').style.display = 'block';
+  $('detail').innerHTML = '<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>查詢 ERP 中…</h2></div>';
+  window.scrollTo(0, 0);
+  try {
+    const { me, rels } = await live.detail(id);
+    if (my !== seq) return;
+    if (!me) { $('detail').innerHTML = '<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>查無此單據（可能已作廢）</h2></div>'; return; }
+    const meta = Object.entries(me.meta).filter(([, v]) => v).map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
+    $('detail').innerHTML = `<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>${esc(me.ntype)} ${esc(me.code)}${me.seq ? '-' + esc(me.seq) : ''}</h2></div>` +
+      `<div class="item" style="cursor:default"><div class="top"><span class="tag">${esc(me.ntype)}</span><span>${esc(me.dt)}</span></div><div class="ttl">${esc(me.title)}</div></div>` +
+      (meta ? `<table>${meta}</table>` : '') +
+      `<h3>關聯（${rels.length}）點一下可跳過去</h3>` +
+      (rels.length ? rels.map(([a, rel, x]) => itemHtml(x, `<span>${esc(a)} ${esc(rel)}</span>`)).join('') : '<div class="empty">沒有關聯資料</div>');
+    say(`單據內容與關聯 ${rels.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`);
+  } catch (e) { if (my === seq) say('查詢失敗：' + e.message, true); }
+}
+// Android 返回鍵：回上一張單據 → 回搜尋結果 → 離開程式（回傳 false）
+window.goBack = () => {
+  if ($('dlg').classList.contains('on')) { $('dlg').classList.remove('on'); return true; }
+  if (!stack.length) return false;
+  stack.pop(); seq++;
+  if (stack.length) openNode(stack[stack.length - 1], false); else showList();
+  return true;
+};
+
+// ---------------- 匯出 CSV（目前條件的全部資料，不受上限）
+window.Native_saved = (ok, msg) => say(ok ? '已匯出' : ('匯出未完成：' + msg), !ok);
+$('csv').onclick = async () => {
+  if (!live) return;
+  const [text, ty, ex, d1, d2] = args();
+  if (!text && !(d1 || d2)) { say('請先輸入搜尋條件'); return; }
+  say('匯出中（查 ERP 全部符合資料）…');
+  try {
+    const { rows } = await live.search(text, ty, ex, d1, d2, 0);
+    const keys = []; for (const r of rows) for (const k in r.meta) if (!keys.includes(k)) keys.push(k);
+    const cell = v => /[",\n]/.test(String(v ?? '')) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v ?? '');
+    const csv = [['類別', '日期', '單號', '序號', '標題'].concat(keys)].concat(rows.map(r => [r.ntype, r.dt, r.code, r.seq, r.title].concat(keys.map(k => r.meta[k] ?? ''))))
+      .map(a => a.map(cell).join(',')).join('\r\n');
+    say(`共 ${rows.length} 筆，請選擇儲存位置`);
+    Native.saveFile(`ERP搜尋_${text.split(/\s+/).join('_') || '日期'}.csv`, csv);
+  } catch (e) { say('匯出失敗：' + e.message, true); }
+};
+
+showList();
+if (hasNative) connect(); else say('（這是手機版畫面，要在 App 裡執行）', true);
+</script>
+</body>
+</html>
