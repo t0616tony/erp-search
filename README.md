@@ -14,7 +14,8 @@
 1. **用手機開這個連結下載安裝檔：https://github.com/t0616tony/erp-search/releases/latest/download/ERP-search.apk**
 2. 點下載好的 `ERP-search.apk` 安裝。第一次會問「是否允許這個來源安裝應用程式」，選允許（公司內部 App，沒有上架 Google Play）。
 3. 打開「ERP搜尋」，輸入**自己的 ERP 帳號密碼**（用 Android 金鑰庫加密，只存在自己手機）。
-4. 手機要連**公司 Wi-Fi 或 VPN** 才查得到。功能和電腦版相同：搜尋、看單據內容、點關聯跳轉、返回鍵回上一張、匯出 CSV。
+4. 手機要連**公司 Wi-Fi 或 VPN** 才查得到。功能和電腦版相同：搜尋（含備註）、看單據內容、點關聯跳轉、返回鍵回上一張、匯出 Excel（請購→採購→進貨→請款→付款 一組一列）。
+5. **v1.3 起會自動檢查更新**：有新版時上方出現黃色提示，點一下用瀏覽器下載，下載完點開 `ERP-search.apk` 覆蓋安裝（帳密保留）。
 - 需要 Android 8.0 以上。**iPhone 目前不支援**（iOS 不能自行安裝非 App Store 的 App）。
 
 ## 關聯
@@ -31,7 +32,7 @@ pwsh -File build.ps1 -Python <python.exe 路徑>
 ## 從原始碼建置（手機版）
 需要 Android SDK（`platforms;android-34`、`build-tools;34.0.0`）與同一份 JDK／jt400，不用 Gradle：
 ```powershell
-pwsh -File android\build-android.ps1 -Version 1.1 -Code 2
+pwsh -File android\build-android.ps1 -Version 1.3 -Code 3 -KeyDir <簽章金鑰資料夾>
 ```
 產出 `dist\ERP-search.apk`。搜尋邏輯在 `android/assets/erp.js`，是 `src/erp_live.py` 的逐行移植，兩邊要一起改。
 簽章金鑰在 `%USERPROFILE%\.erp-search\`（不進 git）。之後發新版要用同一把金鑰，手機才能直接覆蓋更新。

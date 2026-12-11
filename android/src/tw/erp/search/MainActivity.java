@@ -14,7 +14,15 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -53,7 +61,8 @@ public class MainActivity extends Activity {
     static final ConcurrentHashMap<String, String> results = new ConcurrentHashMap<>();
     static volatile LinkedBlockingQueue<Connection> pool;
     static volatile List<Connection> all = new ArrayList<>();
-    String pendingSave;
+    byte[] pendingSave;
+    static final String REPO = "t0616tony/erp-search";
 
     @Override
     protected void onCreate(Bundle b) {
@@ -230,13 +239,12 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req != 7) return;
-        String content = pendingSave; pendingSave = null;
+        byte[] content = pendingSave; pendingSave = null;
         if (res != RESULT_OK || data == null || data.getData() == null || content == null) { js("Native_saved(false,'已取消')"); return; }
         Uri uri = data.getData();
         ex.submit(() -> {
             try (OutputStream o = getContentResolver().openOutputStream(uri)) {
-                o.write(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});   // UTF-8 BOM：Excel 才不會亂碼
-                o.write(content.getBytes(StandardCharsets.UTF_8));
+                o.write(content);
                 js("Native_saved(true,'')");
             } catch (Exception e) {
                 js("Native_saved(false," + q(String.valueOf(e.getMessage())) + ")");
@@ -281,14 +289,143 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String take(String id) { String v = results.remove(id); return v == null ? "" : v; }
 
         @JavascriptInterface public void saveFile(String name, String content) {
-            runOnUiThread(() -> {
-                pendingSave = content;
-                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("text/csv");
-                i.putExtra(Intent.EXTRA_TITLE, name);
-                startActivityForResult(i, 7);
+            byte[] b = content.getBytes(StandardCharsets.UTF_8), bom = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};   // UTF-8 BOM：Excel 才不會亂碼
+            byte[] all = new byte[b.length + 3]; System.arraycopy(bom, 0, all, 0, 3); System.arraycopy(b, 0, all, 3, b.length);
+            askSave(name, "text/csv", all);
+        }
+
+        /** json：{"sheets":[{"name":..,"rows":[[..]],"widths":[..],"shade":[每個資料列是否加底色]}]} → .xlsx */
+        @JavascriptInterface public void saveXlsx(String name, String json) {
+            try { askSave(name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Xlsx.build(new JSONObject(json))); }
+            catch (Exception e) { js("Native_saved(false," + q("Excel 產生失敗：" + e.getMessage()) + ")"); }
+        }
+
+        /** 讀 GitHub releases/latest 轉址後的版號（不用 API，避免同 IP 次數限制）→ Native_update(最新版, 目前版) */
+        @JavascriptInterface public void checkUpdate() {
+            ex.submit(() -> {
+                String cur = version(), latest = "";
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL("https://github.com/" + REPO + "/releases/latest").openConnection();
+                    c.setInstanceFollowRedirects(false); c.setRequestMethod("HEAD"); c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                    c.setRequestProperty("User-Agent", "erp-search-updater");
+                    String loc = c.getHeaderField("Location"); c.disconnect();
+                    if (loc != null) { int i = loc.lastIndexOf("/tag/"); if (i >= 0) latest = loc.substring(i + 5).replaceFirst("^v", ""); }
+                } catch (Exception ignored) { }
+                js("Native_update(" + q(latest) + "," + q(cur) + ")");
             });
+        }
+
+        /** 用瀏覽器下載最新版 APK（下載後點開即可覆蓋安裝） */
+        @JavascriptInterface public void downloadUpdate() {
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/" + REPO + "/releases/latest/download/ERP-search.apk"))); }
+                catch (Exception e) { js("Native_saved(false," + q("無法開啟瀏覽器：" + e.getMessage()) + ")"); }
+            });
+        }
+    }
+
+    void askSave(String name, String mime, byte[] data) {
+        runOnUiThread(() -> {
+            pendingSave = data;
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType(mime);
+            i.putExtra(Intent.EXTRA_TITLE, name);
+            startActivityForResult(i, 7);
+        });
+    }
+
+    // ------------------------------------------------------------------ 最小 xlsx 產生器（inlineStr，粗體標題、凍結窗格、篩選、交替底色）
+    static class Xlsx {
+        static String esc(String v) {
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < v.length(); i++) {
+                char ch = v.charAt(i);
+                if (ch == '&') b.append("&amp;"); else if (ch == '<') b.append("&lt;"); else if (ch == '>') b.append("&gt;");
+                else if (ch == '"') b.append("&quot;");
+                else if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') continue;   // XML 不允許的控制字元
+                else b.append(ch);
+            }
+            return b.toString();
+        }
+        static String col(int c) { String s = ""; c++; while (c > 0) { int m = (c - 1) % 26; s = (char) ('A' + m) + s; c = (c - 1) / 26; } return s; }
+        static void put(ZipOutputStream z, String path, String xml) throws Exception {
+            z.putNextEntry(new ZipEntry(path)); z.write(xml.getBytes(StandardCharsets.UTF_8)); z.closeEntry();
+        }
+        static byte[] build(JSONObject o) throws Exception {
+            JSONArray sheets = o.getJSONArray("sheets");
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            try (ZipOutputStream z = new ZipOutputStream(bo)) {
+                StringBuilder ct = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                        + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+                        + "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+                        + "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
+                StringBuilder wb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
+                StringBuilder wr = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+                for (int si = 0; si < sheets.length(); si++) {
+                    JSONObject sh = sheets.getJSONObject(si);
+                    JSONArray rows = sh.getJSONArray("rows"), widths = sh.optJSONArray("widths");
+                    JSONArray shadeArr = sh.optJSONArray("shade"); int ncol = rows.length() > 0 ? rows.getJSONArray(0).length() : 1;
+                    StringBuilder x = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                            + "<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>");
+                    if (widths != null) {
+                        x.append("<cols>");
+                        for (int c = 0; c < widths.length(); c++) x.append("<col min=\"").append(c + 1).append("\" max=\"").append(c + 1).append("\" width=\"").append(widths.getDouble(c)).append("\" customWidth=\"1\"/>");
+                        x.append("</cols>");
+                    }
+                    x.append("<sheetData>");
+                    for (int r = 0; r < rows.length(); r++) {
+                        JSONArray row = rows.getJSONArray(r);
+                        int style = 0;
+                        if (r == 0) style = 1;
+                        else if (shadeArr != null && shadeArr.optBoolean(r - 1, false)) style = 2;
+                        x.append("<row r=\"").append(r + 1).append("\">");
+                        for (int c = 0; c < row.length(); c++) {
+                            String v = row.isNull(c) ? "" : row.optString(c, "");
+                            x.append("<c r=\"").append(col(c)).append(r + 1).append("\" t=\"inlineStr\"");
+                            if (style > 0) x.append(" s=\"").append(style).append("\"");
+                            x.append("><is><t xml:space=\"preserve\">").append(esc(v)).append("</t></is></c>");
+                        }
+                        x.append("</row>");
+                    }
+                    x.append("</sheetData>");
+                    if (rows.length() > 0) x.append("<autoFilter ref=\"A1:").append(col(ncol - 1)).append(rows.length()).append("\"/>");
+                    x.append("</worksheet>");
+                    put(z, "xl/worksheets/sheet" + (si + 1) + ".xml", x.toString());
+                    ct.append("<Override PartName=\"/xl/worksheets/sheet").append(si + 1).append(".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
+                    wb.append("<sheet name=\"").append(esc(sh.getString("name"))).append("\" sheetId=\"").append(si + 1).append("\" r:id=\"rId").append(si + 1).append("\"/>");
+                    wr.append("<Relationship Id=\"rId").append(si + 1).append("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet").append(si + 1).append(".xml\"/>");
+                }
+                wb.append("</sheets>");
+                for (int si = 0; si < sheets.length(); si++) {   // 篩選需要的定義名稱
+                    JSONArray rows = sheets.getJSONObject(si).getJSONArray("rows");
+                    if (rows.length() == 0) continue;
+                    int ncol = rows.getJSONArray(0).length();
+                    if (si == 0) wb.append("<definedNames>");
+                    wb.append("<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"").append(si).append("\" hidden=\"1\">'")
+                      .append(esc(sheets.getJSONObject(si).getString("name"))).append("'!$A$1:$").append(col(ncol - 1)).append("$").append(rows.length()).append("</definedName>");
+                    if (si == sheets.length() - 1) wb.append("</definedNames>");
+                }
+                wb.append("</workbook>");
+                wr.append("<Relationship Id=\"rIdS\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>");
+                ct.append("</Types>");
+                put(z, "[Content_Types].xml", ct.toString());
+                put(z, "_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                        + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
+                put(z, "xl/workbook.xml", wb.toString());
+                put(z, "xl/_rels/workbook.xml.rels", wr.toString());
+                put(z, "xl/styles.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                        + "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>"
+                        + "<fills count=\"4\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>"
+                        + "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFDDEBF7\"/></patternFill></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF2F2F2\"/></patternFill></fill></fills>"
+                        + "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
+                        + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+                        + "<cellXfs count=\"3\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+                        + "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\"/>"
+                        + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"0\" xfId=\"0\" applyFill=\"1\"/></cellXfs>"
+                        + "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>");
+            }
+            return bo.toByteArray();
         }
     }
 }

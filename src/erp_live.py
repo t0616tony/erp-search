@@ -658,7 +658,7 @@ def _chain_rows(L, recs):
         for x in req_r: req_map.setdefault(key3(x['raw']['CP'], x['raw']['PO'], x['raw']['POSQ']), []).append(x)
         for x in rcv_r: rcv_map.setdefault(key3(x['raw']['CP'], x['raw']['PO'], x['raw']['POSQ']), []).append(x)
         rp_of = _rp_for_sources(L, [(x['raw']['CP'], '', '', x['code'], x['seq'], x['raw'].get('INV', '')) for x in rcv_r])
-        for k in sorted(gp, key=lambda k: (po_map[k]['dt'] if k in po_map else ''), reverse=True):
+        for k in sorted(sorted(gp), key=lambda k: (po_map[k]['dt'] if k in po_map else ''), reverse=True):
             rcvs = rcv_map.get(k) or [None]
             for rc in rcvs:
                 rps = (rp_of.get((rc['raw']['CP'], rc['code'], str(rc['seq']).strip())) if rc else None) or [None]
@@ -681,7 +681,7 @@ def _chain_rows(L, recs):
             k = key3(x['raw']['CP'], x['raw']['PO'], x['raw']['POSQ'])
             if k in mpo: rcv_map.setdefault(k, []).append(x)
         rp_of = _rp_for_sources(L, [(x['raw']['CP'], x['raw']['PL'], x['raw']['TX'], x['code'], x['seq'], '') for x in rcv_map and sum(rcv_map.values(), [])])
-        for k in sorted(mpo, key=lambda k: (po_map[k]['dt'] if k in po_map else ''), reverse=True):
+        for k in sorted(sorted(mpo), key=lambda k: (po_map[k]['dt'] if k in po_map else ''), reverse=True):
             for rc in rcv_map.get(k) or [None]:
                 rps = (rp_of.get((rc['raw']['CP'], rc['code'], str(rc['seq']).strip())) if rc else None) or [None]
                 for rp in rps:

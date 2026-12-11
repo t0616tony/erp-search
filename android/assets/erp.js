@@ -127,6 +127,21 @@ const T = {}; for (const k of DOC_TYPES) T[k] = T0[k];
 const ALL_TYPES = DOC_TYPES.concat(['廠商', '品項', '倉庫', '人員', '部門']);
 const KEY2T = {}; for (const k of DOC_TYPES) KEY2T[T[k].key] = k;
 
+// 備註（同 erp_live.py 的 RMK）：單頭備註序號=0（整張單）、明細備註序號=行號
+// [表, 公司欄, 單號欄, 序號欄, 備註欄, 備註序欄, 檔別欄, 檔別值, [單據公司欄, 單據單號欄, 單據序號欄]]
+const RMK = {
+ '請購':     ['PRDDTA.PRRMKP', 'PRCPCD', 'PRNONO', 'PRNOSQ', 'PRREMK', 'PRRMSQ', 'PRFLNM', ['PRD', 'PRH'], ['D.PRCPCD', 'D.PRPRNO', 'D.PRPRSQ']],
+ '採購':     ['PRDDTA.PRRMKP', 'PRCPCD', 'PRNONO', 'PRNOSQ', 'PRREMK', 'PRRMSQ', 'PRFLNM', ['POD', 'POH'], ['D.PRCPCD', 'D.PRPONO', 'D.PRPOSQ']],
+ '收驗':     ['PRDDTA.PRRMKP', 'PRCPCD', 'PRNONO', 'PRNOSQ', 'PRREMK', 'PRRMSQ', 'PRFLNM', ['RID'], ['D.PRCPCD', 'D.PRITNO', 'D.PRITSQ']],
+ '物料請購': ['PRDDTA.PORMKP', 'POCPCD', 'PONONO', 'PONOSQ', 'POREMK', 'PORMSQ', 'POFLNM', ['PRL', 'PRH'], ['D.POCPCD', 'D.POPRNO', 'D.PORLSQ']],
+ '物料採購': ['PRDDTA.PORMKP', 'POCPCD', 'PONONO', 'PONOSQ', 'POREMK', 'PORMSQ', 'POFLNM', ['POL', 'POH'], ['D.POCPCD', 'D.POPONO', 'D.POPSEQ']],
+ '採購變更': ['PRDDTA.PORMKP', 'POCPCD', 'PONONO', 'PONOSQ', 'POREMK', 'PORMSQ', 'POFLNM', ['POL', 'POH'], ['L.POCPCD', 'L.POPONO', 'L.POPSEQ']],
+ '請款':     ['PRDDTA.APPADP', 'APCPCD', 'APPMNO', null, 'APTPMK', 'APPMSQ', null, [], ['H.APCPCD', 'H.APPMNO', null]],
+};
+const rmkBase = tb => tb === 'PRDDTA.APPADP' ? "APTPMK<>'' AND (APVVCD IS NULL OR APVVCD<>'Y')" : (tb === 'PRDDTA.PRRMKP' ? "PRREMK<>''" : "POREMK<>''");
+const chunks = (xs, n = 500) => { const out = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
+const sqs = v => String(v == null || v === '' ? 0 : v).trim();
+
 class Live {
   // q(sql, max) → Promise<[{欄名: 字串值}]>；連線池與平行查詢由 q 的提供者處理
   constructor(q, masters) { this.q = (sql, mx = 0) => q(sql.split(/\s+/).join(' ').trim(), mx); this.m = masters; }
@@ -149,11 +164,65 @@ class Live {
       const lk = like(w);
       for (const c of d.like || []) parts.push(`${c} LIKE ${lk}${ESC}`);
     }
+    { const c = await this.rmkCond(t, w); if (c) parts.push(c); }
     for (const [kind, col] of d.codes || []) {
       if (kind === 'item' && isCode(w) && col.startsWith('D.IMTHPD')) continue;   // 已用前綴
       const c = inlist(col, this.m.codes[kind](w)); if (c) parts.push(c);
     }
     return parts.length ? '(' + parts.join(' OR ') + ')' : '(1=0)';
+  }
+
+  // ---------------- 備註（手機版：直接在 ERP 用 SQL 比對，同一次搜尋同表同字只查一次；結果同電腦版的記憶體比對）
+  rmkTableHits(tb, w) {
+    const key = tb + '\u0001' + w;
+    if (!this._rmk) this._rmk = new Map();
+    if (!this._rmk.has(key)) {
+      const d = Object.values(RMK).find(v => v[0] === tb), [, ccp, cno, csq, crm, , cfl] = d;
+      this._rmk.set(key, this.q(`SELECT DISTINCT ${cfl || "''"} FL,${ccp} CP,${cno} NO,${csq || '0'} SQ FROM ${tb} WHERE ${rmkBase(tb)} AND UPPER(${crm}) LIKE ${like(w.toUpperCase())}${ESC}`)
+        .then(rows => rows.map(r => [r.FL, r.CP, r.NO, sqs(r.SQ)])));
+    }
+    return this._rmk.get(key);
+  }
+  async rmkCond(t, w) {
+    if (!RMK[t]) return '';
+    const d = RMK[t], fls = d[7], [ccp, cno, csq] = d[8];
+    const hits = (await this.rmkTableHits(d[0], w)).filter(([fl]) => !fls.length || fls.includes(fl));
+    if (!hits.length) return '';
+    const docs = new Map(), lines = new Map();
+    for (const [, cp, no, sq] of hits) if (!csq || sq === '0' || sq === '') docs.set(K(cp, no), [cp, no]);
+    for (const [, cp, no, sq] of hits) if (csq && sq !== '0' && sq !== '' && !docs.has(K(cp, no))) lines.set(K(cp, no, sq), [cp, no, sq]);
+    const bycp = new Map(), add = (cp, no) => { if (!bycp.has(cp)) bycp.set(cp, new Set()); bycp.get(cp).add(no); };
+    for (const [cp, no] of docs.values()) add(cp, no);
+    let ln = [...lines.values()];
+    if (ln.length > 400) { for (const [cp, no] of ln) add(cp, no); ln = []; }   // 太多明細就放寬到整張單
+    const parts = [];
+    for (const [cp, nos] of bycp) parts.push(`(${ccp}=${lit(cp)} AND ${inlist(cno, [...nos].sort())})`);
+    for (const [cp, no, sq] of ln) parts.push(`(${ccp}=${lit(cp)} AND ${cno}=${lit(no)} AND ${csq}=${num(sq)})`);
+    return parts.length ? '(' + parts.join(' OR ') + ')' : '';
+  }
+  async attachRmk(t, recs) {
+    if (!RMK[t] || !recs.length) return recs;
+    const [tb, ccp, cno, csq, crm, cseq, cfl, fls0] = RMK[t], fls = fls0.length ? fls0 : [''];
+    const flt = cfl ? `${cfl} IN (${fls0.map(lit).join(',')})` : '1=1';
+    const by = new Map();
+    for (const r of recs) { const cp = r.raw.CP || ''; if (!by.has(cp)) by.set(cp, new Set()); by.get(cp).add(r.code); }
+    const idx = new Map(), jobs = [];
+    for (const [cp, nos] of by) for (const part of chunks([...nos].sort()))
+      jobs.push(this.q(`SELECT ${cfl || "''"} FL,${cno} NO,${csq || '0'} SQ,${crm} RM FROM ${tb} WHERE ${rmkBase(tb)} AND ${flt} AND ${ccp}=${lit(cp)} AND ${inlist(cno, part)} ORDER BY ${cno},` + (csq ? `${csq},` : '') + cseq)
+        .then(rows => { for (const x of rows) { const k = K(x.FL, cp, x.NO, sqs(x.SQ)), rm = (x.RM || '').trim(); if (!rm) continue; if (!idx.has(k)) idx.set(k, []); idx.get(k).push(rm); } }));
+    await Promise.all(jobs);
+    for (const r of recs) {
+      const cp = r.raw.CP || '', no = r.code, sq = String(r.seq ?? '').trim(), seen = [];
+      for (const fl of fls) {
+        const ks = [K(fl, cp, no, '0')].concat(csq && sq !== '' && sq !== '0' ? [K(fl, cp, no, sq)] : []);
+        for (const k of ks) for (const x of idx.get(k) || []) if (!seen.includes(x)) seen.push(x);
+      }
+      if (seen.length) {
+        const v = seen.join('；'); r.meta['備註'] = v;
+        r.title += `  〔備註 ${v.slice(0, 24)}${v.length > 24 ? '…' : ''}〕`;
+      }
+    }
+    return recs;
   }
 
   async where(t, words, excl, d1, d2) {
@@ -166,18 +235,20 @@ class Live {
     return conds;
   }
 
-  async fetch(t, conds, limit = 0, order = null) {
+  async fetch(t, conds, limit = 0, order = null, rmk = true) {
     const d = T[t];
     let sql = `SELECT ${d.sel} FROM ${d.frm}` + conds.map(c => ' AND ' + c).join('');
     sql += ` ORDER BY ${order || d.dt + ' DESC'}`;
     if (limit) sql += ` FETCH FIRST ${parseInt(limit, 10)} ROWS ONLY`;
-    return (await this.q(sql)).map(r => this.rec(t, r));
+    const recs = (await this.q(sql)).map(r => this.rec(t, r));
+    return rmk ? this.attachRmk(t, recs) : recs;
   }
 
   // ---------------- 搜尋：回傳 {rows, more}；limit=0 不限
   async search(text, ntype = '全部', excl = '', d1 = '', d2 = '', limit = 300) {
     const words = text.split(/\s+/).filter(Boolean), ex = excl.split(/\s+/).filter(Boolean);
     const types = ntype === '全部' ? ALL_TYPES : [ntype];
+    this._rmk = new Map();
     const lim = limit ? limit + 1 : 0;
     const one = async t => {
       if (T[t]) {
@@ -425,6 +496,200 @@ class Live {
   }
 }
 
-const api = { Live, ALL_TYPES, DOC_TYPES, ymd };
+// ------------------------------------------------------------------ 匯出：請購→採購→進貨(收驗)→請款→付款 一組一列（同 erp_live.py 的 _chain_rows）
+const CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購備註',
+  '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購備註',
+  '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨備註',
+  '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款備註',
+  '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果'];
+
+async function chainRows(L, recs) {
+  const gp = new Map(), mpo = new Map();       // K(公司,採購單,序號) → [公司,採購單,序號]
+  const hit = new Map(), hitPay = new Map(), loose = [], rpSeed = new Map(), paySeed = [];
+  const addTo = (m, k, v) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(v); };
+  const mark = (k, r) => addTo(hit, k, `${r.ntype} ${r.code}` + (r.seq !== '' && r.seq != null ? `-${r.seq}` : ''));
+  const addpo = (cp, po, sq, r) => {
+    if (!po) return false;
+    const t = [cp, po, sqs(sq)], k = K(...t); (po.startsWith('GP') ? gp : mpo).set(k, t); mark(k, r); return true;
+  };
+  for (const r of recs) {
+    const R = r.raw, t = r.ntype, cp = R.CP || '';
+    if (t === '請購' || t === '物料請購') { if (!addpo(cp, R.PO, R.POSQ, r)) loose.push(r); }
+    else if (t === '採購' || t === '物料採購' || t === '採購變更') addpo(cp, R.NO, R.SQ, r);
+    else if (t === '收驗' || t === '庫存異動') { if (!addpo(cp, R.PO, R.POSQ, r) && t === '收驗') loose.push(r); }
+    else if (t === '請款') rpSeed.set(K(cp, R.NO), r);
+    else if (t === '付款') paySeed.push(r);
+  }
+  // 付款 → APWODP → 請款
+  for (const cp of [...new Set(paySeed.map(x => x.raw.CP || ''))]) {
+    const ws = paySeed.filter(x => (x.raw.CP || '') === cp);
+    for (const part of chunks([...new Set(ws.map(x => x.code))].sort())) {
+      const vs = await L.q(`SELECT DISTINCT APWONO WP,APVSNO VS FROM PRDDTA.APWODP WHERE APCPCD=${lit(cp)} AND ${inlist('APWONO', part)} AND APVSNO<>APWONO`);
+      const v2wp = new Map(); for (const v of vs) addTo(v2wp, v.VS, v.WP);
+      for (const sub of chunks([...v2wp.keys()].sort())) {
+        for (const x of await L.fetch('請款', [`H.APCPCD=${lit(cp)}`, `(${inlist('H.APAPNO', sub)} OR ${inlist('H.APPMNO', sub)})`])) {
+          const k = K(cp, x.code);
+          if (!rpSeed.has(k)) rpSeed.set(k, x);
+          for (const wp of new Set([...(v2wp.get(x.raw.APNO) || []), ...(v2wp.get(x.code) || [])])) addTo(hitPay, k, `付款 ${wp}`);
+        }
+      }
+    }
+  }
+  // 請款 → 來源（收驗 GI／庫存異動）→ 採購
+  const rpHasPo = new Set();
+  for (const cp of [...new Set([...rpSeed.values()].map(r => r.raw.CP || ''))]) {
+    const nos = [...rpSeed.values()].filter(r => (r.raw.CP || '') === cp).map(r => r.raw.NO);
+    for (const part of chunks(nos)) {
+      const src = await L.q(`SELECT DISTINCT APPMNO RP,APPLCD PL,APTSXC TX,APTSNO NO,APTSNL SQ FROM PRDDTA.APPADP WHERE APCPCD=${lit(cp)} AND ${inlist('APPMNO', part)} AND APTSNO<>''`);
+      const gi = src.filter(x => x.NO.startsWith('GI')), im = src.filter(x => x.TX && !x.NO.startsWith('GI') && !x.NO.startsWith('RP'));
+      for (const g of chunks([...new Set(gi.map(x => x.NO))].sort())) {
+        for (const x of await L.q(`SELECT PRITNO NO,PRITSQ SQ,PRPONO PO,PRPOSQ POSQ FROM PRDDTA.PRRIDP WHERE PRCPCD=${lit(cp)} AND ${inlist('PRITNO', g)}`))
+          for (const s of gi) if (s.NO === x.NO && String(s.SQ).trim() === String(x.SQ).trim() && x.PO) { addpo(cp, x.PO, x.POSQ, rpSeed.get(K(cp, s.RP))); rpHasPo.add(K(cp, s.RP)); }
+      }
+      for (const g of chunks(im, 100)) {
+        const cond = g.map(x => '(' + (x.PL ? `IMPLCD=${lit(x.PL)} AND ` : '') + `IMTHTX=${lit(x.TX)} AND IMTHNO=${lit(x.NO)} AND IMTHSQ=${num(x.SQ || 0)})`).join(' OR ');
+        for (const y of await L.q(`SELECT IMTHTX TX,IMTHNO NO,IMTHSQ SQ,IMTHPO PO,IMTHPL POSQ FROM PRDDTA.IMITHP WHERE IMCPCD=${lit(cp)} AND (${cond})`))
+          for (const s of g) if (s.TX === y.TX && s.NO === y.NO && String(s.SQ).trim() === String(y.SQ).trim() && y.PO) { addpo(cp, y.PO, y.POSQ, rpSeed.get(K(cp, s.RP))); rpHasPo.add(K(cp, s.RP)); }
+      }
+    }
+  }
+  for (const [k, r] of rpSeed) if (!rpHasPo.has(k)) loose.push(r);
+
+  const fetchBy = async (t, cpcol, nocol, keys) => {
+    let out = [];
+    const cps = [...new Set([...keys.values()].map(k => k[0]))].sort();
+    for (const cp of cps) for (const part of chunks([...new Set([...keys.values()].filter(k => k[0] === cp).map(k => k[1]))].sort()))
+      out = out.concat(await L.fetch(t, [`${cpcol}=${lit(cp)}`, inlist(nocol, part)]));
+    return out;
+  };
+  const key3 = (cp, no, sq) => K(cp, no, sqs(sq));
+  const push = (m, k, x) => { if (!m.has(k)) m.set(k, []); m.get(k).push(x); };
+  const order = (keys, poMap) => [...keys.keys()].sort().sort((a, b) => (poMap.has(b) ? poMap.get(b).dt : '').localeCompare(poMap.has(a) ? poMap.get(a).dt : ''));
+  const rows = [];
+  // ---- 事務
+  if (gp.size) {
+    const [poR, reqR, rcvR] = await Promise.all([fetchBy('採購', 'D.PRCPCD', 'D.PRPONO', gp), fetchBy('請購', 'D.PRCPCD', 'D.PRPONO', gp), fetchBy('收驗', 'D.PRCPCD', 'D.PRPONO', gp)]);
+    const poMap = new Map(poR.map(x => [key3(x.raw.CP, x.code, x.seq), x])), reqMap = new Map(), rcvMap = new Map();
+    for (const x of reqR) push(reqMap, key3(x.raw.CP, x.raw.PO, x.raw.POSQ), x);
+    for (const x of rcvR) push(rcvMap, key3(x.raw.CP, x.raw.PO, x.raw.POSQ), x);
+    const rpOf = await rpForSources(L, rcvR.map(x => [x.raw.CP, '', '', x.code, x.seq, x.raw.INV || '']));
+    for (const k of order(gp, poMap)) for (const rc of rcvMap.get(k) || [null]) {
+      const rps = (rc ? rpOf.get(K(rc.raw.CP, rc.code, String(rc.seq).trim())) : null) || [null];
+      for (const rp of rps.length ? rps : [null]) rows.push(chainRow('事務', reqMap.get(k) || [], poMap.get(k), gp.get(k), rc, rp, hit.get(k)));
+    }
+  }
+  // ---- 物料
+  if (mpo.size) {
+    const [poR, reqR] = await Promise.all([fetchBy('物料採購', 'D.POCPCD', 'D.POPONO', mpo), fetchBy('物料請購', 'D.POCPCD', 'D.PORLPO', mpo)]);
+    let imR = [];
+    for (const part of chunks([...new Set([...mpo.values()].map(k => k[1]))].sort())) imR = imR.concat(await L.fetch('庫存異動', [inlist('D.IMTHPO', part)]));
+    const poMap = new Map(poR.map(x => [key3(x.raw.CP, x.code, x.seq), x])), reqMap = new Map(), rcvMap = new Map();
+    for (const x of reqR) push(reqMap, key3(x.raw.CP, x.raw.PO, x.raw.POSQ), x);
+    for (const [k, x] of poMap) if (!(reqMap.get(k) || []).length && x.raw.PR) {
+      const kk = mpo.get(k) || [x.raw.CP];
+      reqMap.set(k, await L.fetch('物料請購', [`D.POCPCD=${lit(kk[0])}`, `D.POPRNO=${lit(x.raw.PR)}`, `D.PORLSQ=${num(x.raw.PRSQ || 0)}`], 5));
+    }
+    for (const x of imR) { const k = key3(x.raw.CP, x.raw.PO, x.raw.POSQ); if (mpo.has(k)) push(rcvMap, k, x); }
+    const rpOf = await rpForSources(L, [...rcvMap.values()].flat().map(x => [x.raw.CP, x.raw.PL, x.raw.TX, x.code, x.seq, '']));
+    for (const k of order(mpo, poMap)) for (const rc of rcvMap.get(k) || [null]) {
+      const rps = (rc ? rpOf.get(K(rc.raw.CP, rc.code, String(rc.seq).trim())) : null) || [null];
+      for (const rp of rps.length ? rps : [null]) rows.push(chainRow('物料', reqMap.get(k) || [], poMap.get(k), mpo.get(k), rc, rp, hit.get(k)));
+    }
+  }
+  // ---- 接不上採購的單據
+  for (const r of loose) {
+    const t = r.ntype, h = new Set([`${t} ${r.code}`]);
+    if (t === '請購' || t === '物料請購') rows.push(chainRow(t === '請購' ? '事務' : '物料', [r], null, null, null, null, h));
+    else if (t === '收驗') rows.push(chainRow('事務', [], null, null, r, null, h));
+    else rows.push(chainRow('費用(無採購)', [], null, null, null, r, h));
+  }
+  // ---- 請款 → 付款
+  const pays = await payForRps(L, rows.map(x => x._rp).filter(Boolean));
+  const out = [], seen = new Set();
+  for (const x of rows) {
+    const rp = x._rp; delete x._rp;
+    const rk = rp ? K(rp.raw.CP || '', rp.code) : null, ps = rp ? (pays.get(rk) || []) : [];
+    if (rp && hitPay.has(rk)) x['符合的搜尋結果'] = [...new Set([...x['符合的搜尋結果'].split('、').filter(Boolean), ...hitPay.get(rk)])].sort().join('、');
+    for (const p of ps.length ? ps : [null]) {
+      const y = Object.assign({}, x);
+      if (p) Object.assign(y, { '付款單號': p[0].code, '付款日期': p[0].dt, '本張沖銷金額': p[1], '付款單總額': p[0].meta['金額'] || '' });
+      const k = K(...['請購單號', '採購單號', '進貨/收驗單號', '請款單號', '付款單號'].map(c => y[c]));
+      if (!seen.has(k)) { seen.add(k); out.push(y); }
+    }
+  }
+  return out;
+}
+
+// srcs: [[公司, 廠別, 異動碼, 單號, 序號, 發票]] → Map(K(公司,單號,序號) → [請款 rec…])；收驗沒有請款明細時用同發票比對
+async function rpForSources(L, srcs) {
+  const rpkeys = new Map(), by = new Map(), res = new Map();
+  const addTo = (m, k, v) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(v); };
+  for (const [cp, pl, tx, no, sq, inv] of srcs) { if (!by.has(cp)) by.set(cp, []); by.get(cp).push([pl, tx, no, String(sq).trim(), inv]); }
+  for (const [cp, lst] of by) {
+    for (const part of chunks([...new Set(lst.map(x => x[2]))].sort()))
+      for (const a of await L.q(`SELECT DISTINCT APPMNO RP,APTSXC TX,APTSNO NO,APTSNL SQ FROM PRDDTA.APPADP WHERE APCPCD=${lit(cp)} AND ${inlist('APTSNO', part)} AND (APVVCD IS NULL OR APVVCD<>'Y')`))
+        addTo(rpkeys, K(cp, a.NO, String(a.SQ).trim()), a.RP);
+    const invs = [...new Set(lst.filter(x => x[4] && !rpkeys.has(K(cp, x[2], x[3]))).map(x => x[4]))].sort();
+    for (const part of chunks(invs)) {
+      const invRp = new Map();
+      for (const a of await L.q(`SELECT DISTINCT APPMNO RP,APCFNO INV FROM PRDDTA.APPACP WHERE APCPCD=${lit(cp)} AND ${inlist('APCFNO', part)} AND (APVVCD IS NULL OR APVVCD<>'Y')`)) addTo(invRp, a.INV, a.RP);
+      for (const [, , no, sq, inv] of lst) if (invRp.has(inv) && !rpkeys.has(K(cp, no, sq))) rpkeys.set(K(cp, no, sq), invRp.get(inv));
+    }
+  }
+  const allrp = new Map();
+  const cps = [...new Set([...rpkeys.keys()].map(k => k.split('\u0001')[0]))];
+  for (const cp of cps) {
+    const nos = [...new Set([...rpkeys].filter(([k]) => k.split('\u0001')[0] === cp).flatMap(([, v]) => [...v]))].sort();
+    for (const part of chunks(nos)) for (const x of await L.fetch('請款', [`H.APCPCD=${lit(cp)}`, inlist('H.APPMNO', part)])) allrp.set(K(cp, x.code), x);
+  }
+  for (const [k, v] of rpkeys) { const cp = k.split('\u0001')[0]; res.set(k, [...v].sort().filter(rp => allrp.has(K(cp, rp))).map(rp => allrp.get(K(cp, rp)))); }
+  return res;
+}
+
+// Map(K(公司, 請款單) → [[付款 rec, 本張沖銷金額]…])
+async function payForRps(L, rps) {
+  const res = new Map(), by = new Map();
+  for (const r of rps) { const cp = r.raw.CP || ''; if (!by.has(cp)) by.set(cp, new Map()); by.get(cp).set(r.code, r); }
+  for (const [cp, m] of by) {
+    const vs2rp = new Map();
+    for (const [rpno, r] of m) for (const v of [r.raw.APNO, rpno]) if (v) { if (!vs2rp.has(v)) vs2rp.set(v, new Set()); vs2rp.get(v).add(rpno); }
+    const rp2wp = new Map();
+    for (const part of chunks([...vs2rp.keys()].sort()))
+      for (const w of await L.q(`SELECT APVSNO VS,APWONO WP,SUM(APWOAM) AM FROM PRDDTA.APWODP WHERE APCPCD=${lit(cp)} AND ${inlist('APVSNO', part)} GROUP BY APVSNO,APWONO`)) {
+        if (w.WP === w.VS) continue;
+        for (const rpno of vs2rp.get(w.VS) || []) { if (!rp2wp.has(rpno)) rp2wp.set(rpno, new Map()); const d = rp2wp.get(rpno); d.set(w.WP, (d.get(w.WP) || 0) + parseFloat(w.AM || 0)); }
+      }
+    const wps = [...new Set([...rp2wp.values()].flatMap(d => [...d.keys()]))].sort(), pay = new Map();
+    for (const part of chunks(wps)) for (const x of await L.fetch('付款', [`H.APCPCD=${lit(cp)}`, inlist('H.APPYNO', part)])) pay.set(x.code, x);
+    for (const [rpno, ws] of rp2wp) res.set(K(cp, rpno), [...ws.keys()].sort().filter(w => pay.has(w)).map(w => [pay.get(w), ws.get(w).toFixed(2)]));
+  }
+  return res;
+}
+
+function chainRow(kind, reqs, po, pokey, rc, rp, hits) {
+  const g = (x, f) => x ? (x.meta[f] || '') : '';
+  const one = (xs, fn) => [...new Set(xs.map(fn).filter(Boolean))].join('、');
+  const nosq = x => x ? (x.seq !== '' && x.seq != null ? `${x.code}-${x.seq}` : x.code) : '';
+  const itemSrc = po || reqs[0] || rc;
+  return {
+    '類型': kind,
+    '請購單號': one(reqs, nosq), '請購日期': one(reqs, x => x.dt), '請購人': one(reqs, x => x.meta['請購人'] || ''),
+    '請購部門': one(reqs, x => x.meta['部門'] || ''),
+    '品名': g(itemSrc, '品名'), '規格': g(itemSrc, '規格'), '請購數量': one(reqs, x => x.meta['數量'] || ''),
+    '請購備註': one(reqs, x => x.meta['備註'] || ''),
+    '採購單號': po ? nosq(po) : (pokey ? `${pokey[1]}-${pokey[2]}` : ''), '採購日期': po ? po.dt : '', '廠商': g(po, '廠商'),
+    '採購數量': g(po, '採購數量') || g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購備註': g(po, '備註'),
+    '進貨/收驗單號': rc ? nosq(rc) : '', '進貨日期': rc ? rc.dt : '',
+    '進貨數量': rc ? (g(rc, '驗收數量') || g(rc, '數量')) : '', '發票': g(rc, '發票'),
+    '進貨備註': rc ? (g(rc, '備註') || (rc.ntype === '庫存異動' ? g(rc, '異動') : '')) : '',
+    '請款單號': rp ? rp.code : '', '請款日期': rp ? rp.dt : '', '請款金額': g(rp, '金額'),
+    '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款備註': g(rp, '備註'),
+    '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', _rp: rp,
+    '符合的搜尋結果': [...(hits || [])].sort().join('、'),
+  };
+}
+Live.prototype.chainRows = function (recs) { return chainRows(this, recs); };
+
+const api = { Live, ALL_TYPES, DOC_TYPES, ymd, CHAIN_COLS };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ErpLive = api;
 })(typeof window !== 'undefined' ? window : globalThis);

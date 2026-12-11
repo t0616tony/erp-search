@@ -64,8 +64,10 @@ h3{font-size:14px;color:var(--sub);margin:14px 2px 8px;font-weight:600}
   </div>
   <div id="more">
     <div class="row"><input id="d1" type="date" aria-label="開始日期"><span>～</span><input id="d2" type="date" aria-label="結束日期"></div>
-    <div class="row"><input id="ex" placeholder="排除的字" autocomplete="off"><button class="btn ghost" id="csv">匯出 CSV</button><button class="btn ghost" id="clr">清除</button></div>
+    <div class="row"><input id="ex" placeholder="排除的字" autocomplete="off"><button class="btn ghost" id="csv">匯出 Excel</button><button class="btn ghost" id="clr">清除</button></div>
+    <div class="row"><button class="btn ghost" id="updchk">檢查更新</button><span id="ver" style="color:#888;font-size:13px;align-self:center"></span></div>
   </div>
+  <div id="updbar" style="display:none;background:#ffd966;color:#000;padding:8px 10px;border-radius:8px;margin:6px 0;font-weight:bold"></div>
   <div id="status">啟動中…</div>
 </header>
 <main>
@@ -205,26 +207,45 @@ window.goBack = () => {
   return true;
 };
 
-// ---------------- 匯出 CSV（目前條件的全部資料，不受上限）
+// ---------------- 匯出 Excel（目前條件的全部資料，不受上限）：第 1 頁 請購→採購→進貨→請款→付款 一組一列、第 2 頁 搜尋結果明細
 window.Native_saved = (ok, msg) => say(ok ? '已匯出' : ('匯出未完成：' + msg), !ok);
 $('csv').onclick = async () => {
   if (!live) return;
   const [text, ty, ex, d1, d2] = args();
   if (!text && !(d1 || d2)) { say('請先輸入搜尋條件'); return; }
-  say('匯出中（查 ERP 全部符合資料）…');
+  say('匯出中（查 ERP 全部符合資料，並展開 請購→採購→進貨→請款→付款）…');
   try {
     const { rows } = await live.search(text, ty, ex, d1, d2, 0);
+    const chains = await live.chainRows(rows), C = ErpLive.CHAIN_COLS;
+    const wide = { '品名': 28, '規格': 22, '廠商': 22, '請購備註': 30, '採購備註': 30, '進貨備註': 30, '請款摘要': 30, '請款備註': 30, '符合的搜尋結果': 30 };
+    let last = null, shade = false; const sh = chains.map(r => { const k = r['採購單號'] || r['請購單號'] || r['請款單號']; if (k !== last) { shade = !shade; last = k; } return shade; });
     const keys = []; for (const r of rows) for (const k in r.meta) if (!keys.includes(k)) keys.push(k);
-    const cell = v => /[",\n]/.test(String(v ?? '')) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v ?? '');
-    const csv = [['類別', '日期', '單號', '序號', '標題'].concat(keys)].concat(rows.map(r => [r.ntype, r.dt, r.code, r.seq, r.title].concat(keys.map(k => r.meta[k] ?? ''))))
-      .map(a => a.map(cell).join(',')).join('\r\n');
-    say(`共 ${rows.length} 筆，請選擇儲存位置`);
-    Native.saveFile(`ERP搜尋_${text.split(/\s+/).join('_') || '日期'}.csv`, csv);
+    const book = { sheets: [
+      { name: '請採進請款', rows: [C].concat(chains.map(r => C.map(c => r[c] ?? ''))), widths: C.map(c => wide[c] || 14), shade: sh },
+      { name: '搜尋結果明細', rows: [['類別', '日期', '單號', '序號', '標題'].concat(keys)].concat(rows.map(r => [r.ntype, r.dt, r.code, r.seq, r.title].concat(keys.map(k => r.meta[k] ?? '')))) },
+    ] };
+    say(`請採進請款 ${chains.length} 組、搜尋結果 ${rows.length} 筆，請選擇儲存位置`);
+    Native.saveXlsx(`ERP搜尋_${text.split(/\s+/).join('_') || '日期'}.xlsx`, JSON.stringify(book));
   } catch (e) { say('匯出失敗：' + e.message, true); }
 };
 
+// ---------------- 檢查更新（GitHub 最新版）：開啟時自動查一次；有新版顯示黃色提示，點了用瀏覽器下載 APK 覆蓋安裝
+const vt = v => (String(v).match(/\d+/g) || ['0']).map(Number);
+const newer = (a, b) => { const x = vt(a), y = vt(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+let manualUpd = false;
+window.Native_update = (latest, cur) => {
+  $('ver').textContent = `目前 v${cur}`;
+  if (!latest) { if (manualUpd) say('檢查更新失敗（需能連到 github.com）', true); manualUpd = false; return; }
+  if (newer(latest, cur)) {
+    $('updbar').textContent = `有新版 v${latest}（目前 v${cur}），點這裡下載安裝`; $('updbar').style.display = 'block';
+  } else if (manualUpd) say(`目前已是最新版 v${cur}`);
+  manualUpd = false;
+};
+$('updbar').onclick = () => { say('用瀏覽器下載新版中，下載完成後點開 ERP-search.apk 安裝（帳密會保留）'); Native.downloadUpdate(); };
+$('updchk').onclick = () => { manualUpd = true; say('檢查更新中…'); Native.checkUpdate(); };
+
 showList();
-if (hasNative) connect(); else say('（這是手機版畫面，要在 App 裡執行）', true);
+if (hasNative) { connect(); Native.checkUpdate(); } else say('（這是手機版畫面，要在 App 裡執行）', true);
 </script>
 </body>
 </html>

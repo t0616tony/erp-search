@@ -4,7 +4,7 @@
 # - 帳密存在 %APPDATA%\ERP搜尋\cred.dat，不在程式資料夾，更新不會動到。
 import os, re, sys, subprocess, tempfile, urllib.request, zipfile, shutil
 
-APP_VERSION = '1.2'
+APP_VERSION = '1.3'
 REPO = 't0616tony/erp-search'
 LATEST_URL = f'https://github.com/{REPO}/releases/latest'
 ZIP_URL = f'https://github.com/{REPO}/releases/latest/download/ERP-search.zip'

@@ -1,8 +1,9 @@
-# 建置「ERP 搜尋」手機版 APK（Android 8.0 以上）→ dist\ERP-search.apk
+﻿# 建置「ERP 搜尋」手機版 APK（Android 8.0 以上）→ dist\ERP-search.apk
 # 不用 Gradle：aapt2 → javac → d8 → zipalign → apksigner（Android SDK build-tools 34）。
 # 用法：pwsh -File android\build-android.ps1 [-Version 1.0] [-Code 1]
 # 簽章金鑰放在 %USERPROFILE%\.erp-search\（不進 git）。之後發新版一定要用同一把，手機才能直接覆蓋更新，請備份。
-param([string]$Version = '1.0', [int]$Code = 1, [string]$Sdk = "$env:USERPROFILE\tools\android-sdk")
+param([string]$Version = '1.0', [int]$Code = 1, [string]$Sdk = "$env:USERPROFILE\tools\android-sdk",
+      [string]$KeyDir = (Join-Path $env:USERPROFILE '.erp-search'), [switch]$NewKey)
 $ErrorActionPreference = 'Stop'
 $dist = Join-Path (Split-Path $PSScriptRoot) 'dist'
 # aapt2 不認中文路徑 → 複製到英文暫存資料夾建置
@@ -40,8 +41,11 @@ try { Get-ChildItem "$out\dex" -Filter *.dex | ForEach-Object { [void][IO.Compre
 finally { $z.Dispose() }
 & "$bt\zipalign.exe" -p -f 4 "$out\base.apk" "$out\aligned.apk"; Check 'zipalign'
 
-$kd = Join-Path $env:USERPROFILE '.erp-search'
+$kd = $KeyDir
 $ks = Join-Path $kd 'release.jks'; $kp = Join-Path $kd 'release.pass'
+if (-not (Test-Path $ks) -and -not $NewKey) {
+    throw "找不到簽章金鑰 $ks。發新版一定要用原本那把（否則手機無法覆蓋更新），請用 -KeyDir 指定；真的要建新金鑰才加 -NewKey"
+}
 if (-not (Test-Path $ks)) {
     New-Item -ItemType Directory -Force $kd | Out-Null
     $pw = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
@@ -50,6 +54,6 @@ if (-not (Test-Path $ks)) {
         '-storepass:file' $kp '-keypass:file' $kp -dname 'CN=ERP Search' 2>&1 | Out-Null; Check 'keytool'
 }
 $apk = Join-Path $dist 'ERP-search.apk'
-& "$bt\apksigner.bat" sign --ks $ks --ks-key-alias erp --ks-pass "file:$kp"--out $apk "$out\aligned.apk"; Check 'apksigner'
+& "$bt\apksigner.bat" sign --ks $ks --ks-key-alias erp --ks-pass "file:$kp" --out $apk "$out\aligned.apk"; Check 'apksigner'
 & "$bt\apksigner.bat" verify $apk; Check 'apksigner verify'
 '{0:N1} MB  {1}' -f ((Get-Item $apk).Length / 1MB), $apk
