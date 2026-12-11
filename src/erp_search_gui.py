@@ -253,6 +253,8 @@ class App:
         finally: self.root.destroy()
 
 def main():
+    if '--web' in sys.argv:   # 網頁版（v1.4）：在本機開查詢服務，用瀏覽器操作
+        import erp_search_web; erp_search_web.main(); return
     if '--selftest' in sys.argv:
         if getattr(sys, 'frozen', False):
             sys.stdout = open(os.path.join(os.environ.get('TEMP', '.'), 'erp_selftest.txt'), 'w', encoding='utf-8')

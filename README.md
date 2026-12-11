@@ -8,7 +8,8 @@
 2. 解壓縮後雙擊 `ERP搜尋.exe`（不用安裝 Python／Java）。
 3. 第一次開啟輸入**自己的 ERP 帳號密碼**，會用 Windows 加密只存在自己電腦。
 4. 需在公司內網或 VPN。詳細操作見 `使用說明.txt`。
-5. **v1.2 起會自動檢查更新**：有新版時按上方「更新到 vX」即可自動下載安裝（帳密保留）。
+5. **v1.4 起有網頁版**：雙擊 `ERP搜尋網頁版.cmd`，瀏覽器會自動開 `http://127.0.0.1:8765`（只在自己電腦有效，帳密與視窗版共用）。
+6. **v1.2 起會自動檢查更新**：有新版時按上方「更新到 vX」即可自動下載安裝（帳密保留）。
 
 ## 手機版（Android）
 1. **用手機開這個連結下載安裝檔：https://github.com/t0616tony/erp-search/releases/latest/download/ERP-search.apk**
@@ -32,7 +33,7 @@ pwsh -File build.ps1 -Python <python.exe 路徑>
 ## 從原始碼建置（手機版）
 需要 Android SDK（`platforms;android-34`、`build-tools;34.0.0`）與同一份 JDK／jt400，不用 Gradle：
 ```powershell
-pwsh -File android\build-android.ps1 -Version 1.3 -Code 3 -KeyDir <簽章金鑰資料夾>
+pwsh -File android\build-android.ps1 -Version 1.4 -Code 4 -KeyDir <簽章金鑰資料夾>
 ```
 產出 `dist\ERP-search.apk`。搜尋邏輯在 `android/assets/erp.js`，是 `src/erp_live.py` 的逐行移植，兩邊要一起改。
 簽章金鑰在 `%USERPROFILE%\.erp-search\`（不進 git）。之後發新版要用同一把金鑰，手機才能直接覆蓋更新。

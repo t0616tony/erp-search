@@ -29,6 +29,7 @@ Copy-Item $jt $rt
 & "$jdk\bin\javac.exe" -encoding UTF-8 --release 17 -cp $jt -d $rt (Join-Path $here 'src\ErpServer.java')
 if ($LASTEXITCODE) { throw 'javac 失敗' }
 Copy-Item (Join-Path $here '使用說明.txt') $app
+Copy-Item (Join-Path $here 'src\ERP搜尋網頁版.cmd') $app
 
 # 4) 打包 zip
 $zip = Join-Path $dist 'ERP搜尋.zip'
