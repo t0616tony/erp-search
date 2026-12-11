@@ -143,6 +143,25 @@ T = {
 }
 T = {k: T[k] for k in ('請購', '物料請購', '採購', '物料採購', '採購變更', '收驗', '庫存異動', '請款', '付款')}   # 依流程排序
 DOC_TYPES = list(T)
+
+# 備註（2026-12-11）：ERP 的備註放在獨立備註檔，單頭備註序號=0（整張單）、明細備註序號=行號
+#   事務：PRDDTA.PRRMKP（PRFLNM：PRD/PRH 請購、POD/POH 採購、RID 收驗）
+#   物料：PRDDTA.PORMKP（POFLNM：PRL/PRH 物料請購、POL/POH 物料採購）
+#   請款：明細 PRDDTA.APPADP.APTPMK（每行一個備註，整張請款單合併）
+# (表, 公司欄, 單號欄, 序號欄, 備註欄, 備註序欄, 檔別欄, 檔別值, (單據公司欄, 單據單號欄, 單據序號欄))
+RMK = {
+ '請購':     ('PRDDTA.PRRMKP', 'PRCPCD', 'PRNONO', 'PRNOSQ', 'PRREMK', 'PRRMSQ', 'PRFLNM', ('PRD', 'PRH'), ('D.PRCPCD', 'D.PRPRNO', 'D.PRPRSQ')),
+ '採購':     ('PRDDTA.PRRMKP', 'PRCPCD', 'PRNONO', 'PRNOSQ', 'PRREMK', 'PRRMSQ', 'PRFLNM', ('POD', 'POH'), ('D.PRCPCD', 'D.PRPONO', 'D.PRPOSQ')),
+ '收驗':     ('PRDDTA.PRRMKP', 'PRCPCD', 'PRNONO', 'PRNOSQ', 'PRREMK', 'PRRMSQ', 'PRFLNM', ('RID',), ('D.PRCPCD', 'D.PRITNO', 'D.PRITSQ')),
+ '物料請購': ('PRDDTA.PORMKP', 'POCPCD', 'PONONO', 'PONOSQ', 'POREMK', 'PORMSQ', 'POFLNM', ('PRL', 'PRH'), ('D.POCPCD', 'D.POPRNO', 'D.PORLSQ')),
+ '物料採購': ('PRDDTA.PORMKP', 'POCPCD', 'PONONO', 'PONOSQ', 'POREMK', 'PORMSQ', 'POFLNM', ('POL', 'POH'), ('D.POCPCD', 'D.POPONO', 'D.POPSEQ')),
+ '採購變更': ('PRDDTA.PORMKP', 'POCPCD', 'PONONO', 'PONOSQ', 'POREMK', 'PORMSQ', 'POFLNM', ('POL', 'POH'), ('L.POCPCD', 'L.POPONO', 'L.POPSEQ')),
+ '請款':     ('PRDDTA.APPADP', 'APCPCD', 'APPMNO', None, 'APTPMK', 'APPMSQ', None, (), ('H.APCPCD', 'H.APPMNO', None)),
+}
+
+def chunks(xs, n=500):
+    xs = list(xs)
+    for i in range(0, len(xs), n): yield xs[i:i + n]
 ALL_TYPES = DOC_TYPES + ['廠商', '品項', '倉庫', '人員', '部門']
 
 class Live:
@@ -164,6 +183,9 @@ class Live:
         say('載入主檔（廠商/員工/部門/倉庫/品名）…')
         self.m = self.run(Masters)
         self.ex = ThreadPoolExecutor(workers)
+        self._rmk, self._rmk_at, self._rmk_lock = {}, 0, threading.Lock()
+        say('載入備註…')
+        self.load_rmk(force=True)
 
     def run(self, fn):
         e = self.pool.get()
@@ -191,12 +213,78 @@ class Live:
         else:
             lk = like(w)
             for c in d.get('like', []): parts.append(f"{c} LIKE {lk}{ESC}")
+        c = self._rmk_cond(t, w)
+        if c: parts.append(c)
         for kind, col in d.get('codes', []):
             codes = getattr(self.m, kind + '_codes')(w)
             if kind == 'item' and is_code(w) and col.startswith('D.IMTHPD'): continue  # 已用前綴
             c = inlist(col, codes)
             if c: parts.append(c)
         return '(' + ' OR '.join(parts) + ')' if parts else '(1=0)'
+
+    # 備註整檔載入記憶體（約 10 萬筆、平行約 1 秒），搜尋直接在本機比對；超過 5 分鐘下次搜尋前重抓
+    RMK_SQL = {
+        'PRDDTA.PRRMKP': "SELECT PRFLNM FL,PRCPCD CP,PRNONO NO,PRNOSQ SQ,PRRMSQ RS,PRREMK RM FROM PRDDTA.PRRMKP WHERE PRREMK<>''",
+        'PRDDTA.PORMKP': "SELECT POFLNM FL,POCPCD CP,PONONO NO,PONOSQ SQ,PORMSQ RS,POREMK RM FROM PRDDTA.PORMKP WHERE POREMK<>''",
+        'PRDDTA.APPADP': "SELECT '' FL,APCPCD CP,APPMNO NO,0 SQ,APPMSQ RS,APTPMK RM FROM PRDDTA.APPADP WHERE APTPMK<>'' AND (APVVCD IS NULL OR APVVCD<>'Y')",
+    }
+    def load_rmk(self, force=False):
+        import time
+        if not force and self._rmk_at and time.time() - self._rmk_at < 300: return
+        def one(tb):
+            rows = self.q(self.RMK_SQL[tb])
+            rows.sort(key=lambda r: (r['NO'], str(r['SQ']).strip().zfill(5), str(r['RS']).strip().zfill(5)))
+            lst, idx = [], {}
+            for r in rows:
+                rm = (r['RM'] or '').strip()
+                if not rm: continue
+                k = (r['FL'], r['CP'], r['NO'], str(r['SQ']).strip())
+                lst.append((k, rm.upper())); idx.setdefault(k, []).append(rm)
+            return tb, (lst, idx)
+        data = dict(self.ex.map(one, list(self.RMK_SQL)))
+        with self._rmk_lock: self._rmk = data; self._rmk_at = time.time()
+
+    def _rmk_hits(self, t, w):
+        """備註含關鍵字的 (公司, 單號, 序號)；序號 0＝單頭備註（整張單）。"""
+        d = RMK[t]; fls = d[7]; W = w.upper()
+        lst = self._rmk.get(d[0], ([], {}))[0]
+        return sorted({(cp, no, sq) for (fl, cp, no, sq), rm in lst if W in rm and (not fls or fl in fls)})
+
+    def _rmk_cond(self, t, w):
+        if t not in RMK: return ''
+        hits = self._rmk_hits(t, w)
+        if not hits: return ''
+        ccp, cno, csq = RMK[t][8]
+        docs = sorted({(cp, no) for cp, no, sq in hits if not csq or str(sq).strip() in ('0', '')})   # 單頭備註＝整張單
+        docset = set(docs)
+        lines = sorted({(cp, no, sq) for cp, no, sq in hits if csq and str(sq).strip() not in ('0', '') and (cp, no) not in docset})
+        parts = []
+        bycp = {}
+        for cp, no in docs: bycp.setdefault(cp, []).append(no)
+        if len(lines) > 400:   # 太多明細就放寬到整張單
+            for cp, no, sq in lines: bycp.setdefault(cp, []).append(no)
+            lines = []
+        for cp, nos in bycp.items():
+            parts.append(f"({ccp}={lit(cp)} AND {inlist(cno, sorted(set(nos)))})")
+        for cp, no, sq in lines:
+            parts.append(f"({ccp}={lit(cp)} AND {cno}={lit(no)} AND {csq}={num(sq)})")
+        return '(' + ' OR '.join(parts) + ')' if parts else ''
+
+    def attach_rmk(self, t, recs):
+        """把備註放進每筆記錄的 meta['備註']（標題也附上前 24 字）。"""
+        if t not in RMK or not recs: return recs
+        d = RMK[t]; fls = d[7] or ('',); idx = self._rmk.get(d[0], ([], {}))[1]
+        for r in recs:
+            cp = r['raw'].get('CP', ''); no = r['code']; sq = str(r['seq']).strip()
+            seen = []
+            for fl in fls:
+                for k in ((fl, cp, no, '0'),) + (((fl, cp, no, sq),) if d[3] and sq not in ('', '0') else ()):
+                    for x in idx.get(k, []):
+                        if x not in seen: seen.append(x)
+            if seen:
+                v = '；'.join(seen); r['meta']['備註'] = v
+                r['title'] += f"  〔備註 {v[:24]}{'…' if len(v) > 24 else ''}〕"
+        return recs
 
     def where(self, t, words, excl, d1, d2):
         """回傳條件 list；若某個關鍵字在此類別不可能符合，回傳 None（直接跳過，不查 ERP）。"""
@@ -207,18 +295,20 @@ class Live:
         if d2: conds.append(f"{d['dt']}<={int(d2)}")
         return conds
 
-    def fetch(self, t, conds, limit=0, order=None):
+    def fetch(self, t, conds, limit=0, order=None, rmk=True):
         d = T[t]
         sql = f"SELECT {d['sel']} FROM {d['frm']}" + ''.join(' AND ' + c for c in conds)
         sql += f" ORDER BY {order or d['dt'] + ' DESC'}"
         if limit: sql += f" FETCH FIRST {int(limit)} ROWS ONLY"
-        return [self.rec(t, r) for r in self.q(sql)]
+        recs = [self.rec(t, r) for r in self.q(sql)]
+        return self.attach_rmk(t, recs) if rmk else recs
 
     # ---------------- 搜尋
     def search(self, text, ntype='全部', excl='', d1='', d2='', limit=300):
         """回傳 (records, more_flag_by_type)。limit=0 不限。"""
         words, ex = text.split(), excl.split()
         types = ALL_TYPES if ntype == '全部' else [ntype]
+        self.load_rmk()
         lim = limit + 1 if limit else 0
         def one(t):
             if t in T:
@@ -483,13 +573,259 @@ class Live:
             if r.get(f): add('→', '部門', [self.node('DEPT', r[f])])
         return me, rels
 
+# ------------------------------------------------------------------ 匯出：請購→採購→進貨(收驗)→請款 一組一列（2026-12-11）
+CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購備註',
+              '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購備註',
+              '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨備註',
+              '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款備註',
+              '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果']
+
+def _chain_rows(L, recs):
+    """把搜尋結果展開成「請購→採購→進貨/收驗→請款」流程，每組（採購明細×進貨×請款）一列。"""
+    m = L.m
+    gp, mpo = set(), set()            # (公司, 採購單, 序號)
+    hit = {}                          # 流程鍵 → 命中的搜尋結果（類別 單號）
+    hit_pay = {}                      # (公司, 請款單) → 命中的付款
+    loose = []                        # 接不上採購的單據（只列自己那一段）
+    rp_seed = {}                      # 請款種子 (公司, 請款單) → rec
+    pay_seed = []                     # 付款種子
+    def mark(k, r): hit.setdefault(k, set()).add(f"{r['ntype']} {r['code']}" + (f"-{r['seq']}" if r['seq'] not in ('', None) else ''))
+    def addpo(cp, po, sq, r):
+        if not po: return False
+        k = (cp, po, str(sq or 0).strip()); (gp if po.startswith('GP') else mpo).add(k); mark(k, r); return True
+    for r in recs:
+        R = r['raw']; t = r['ntype']; cp = R.get('CP', '')
+        if t in ('請購', '物料請購'):
+            if not addpo(cp, R.get('PO'), R.get('POSQ'), r): loose.append(r)
+        elif t in ('採購', '物料採購', '採購變更'):
+            addpo(cp, R['NO'], R['SQ'], r)
+        elif t in ('收驗', '庫存異動'):
+            if not addpo(cp, R.get('PO'), R.get('POSQ'), r) and t == '收驗': loose.append(r)
+        elif t == '請款':
+            rp_seed[(cp, R['NO'])] = r
+        elif t == '付款':
+            pay_seed.append(r)
+    # 付款 → APWODP（APWONO=付款單，APVSNO=應付帳款單 AP 或預付的 RP）→ 請款
+    for cp in {x['raw'].get('CP', '') for x in pay_seed}:
+        ws = [x for x in pay_seed if x['raw'].get('CP', '') == cp]
+        for part in chunks(sorted({x['code'] for x in ws})):
+            vs = L.q(f"SELECT DISTINCT APWONO WP,APVSNO VS FROM PRDDTA.APWODP WHERE APCPCD={lit(cp)} AND {inlist('APWONO', part)} AND APVSNO<>APWONO")
+            v2wp = {}
+            for v in vs: v2wp.setdefault(v['VS'], set()).add(v['WP'])
+            for sub in chunks(sorted(v2wp)):
+                for x in L.fetch('請款', [f"H.APCPCD={lit(cp)}", f"({inlist('H.APAPNO', sub)} OR {inlist('H.APPMNO', sub)})"]):
+                    k = (cp, x['code'])
+                    if k not in rp_seed: rp_seed[k] = x
+                    for wp in v2wp.get(x['raw'].get('APNO'), set()) | v2wp.get(x['code'], set()):
+                        hit_pay.setdefault(k, set()).add(f"付款 {wp}")
+    # 請款 → 來源（收驗 GI / 庫存異動）→ 採購
+    rp_has_po = set()
+    for cp in {k[0] for k in rp_seed}:
+        nos = [k[1] for k in rp_seed if k[0] == cp]
+        for part in chunks(nos):
+            src = L.q(f"SELECT DISTINCT APPMNO RP,APPLCD PL,APTSXC TX,APTSNO NO,APTSNL SQ FROM PRDDTA.APPADP WHERE APCPCD={lit(cp)} AND {inlist('APPMNO', part)} AND APTSNO<>''")
+            gi = [x for x in src if x['NO'].startswith('GI')]
+            im = [x for x in src if x['TX'] and not x['NO'].startswith(('GI', 'RP'))]
+            for g in chunks(sorted({x['NO'] for x in gi})):
+                for x in L.q(f"SELECT PRITNO NO,PRITSQ SQ,PRPONO PO,PRPOSQ POSQ FROM PRDDTA.PRRIDP WHERE PRCPCD={lit(cp)} AND {inlist('PRITNO', g)}"):
+                    for s_ in gi:
+                        if s_['NO'] == x['NO'] and str(s_['SQ']).strip() == str(x['SQ']).strip() and x['PO']:
+                            addpo(cp, x['PO'], x['POSQ'], rp_seed[(cp, s_['RP'])]); rp_has_po.add((cp, s_['RP']))
+            for g in chunks(im, 100):
+                cond = ' OR '.join("(" + (f"IMPLCD={lit(x['PL'])} AND " if x['PL'] else '') +
+                                   f"IMTHTX={lit(x['TX'])} AND IMTHNO={lit(x['NO'])} AND IMTHSQ={num(x['SQ'] or 0)})" for x in g)
+                for y in L.q(f"SELECT IMTHTX TX,IMTHNO NO,IMTHSQ SQ,IMTHPO PO,IMTHPL POSQ FROM PRDDTA.IMITHP WHERE IMCPCD={lit(cp)} AND ({cond})"):
+                    for s_ in g:
+                        if (s_['TX'], s_['NO'], str(s_['SQ']).strip()) == (y['TX'], y['NO'], str(y['SQ']).strip()) and y['PO']:
+                            addpo(cp, y['PO'], y['POSQ'], rp_seed[(cp, s_['RP'])]); rp_has_po.add((cp, s_['RP']))
+    loose += [r for k, r in rp_seed.items() if k not in rp_has_po]
+
+    def fetch_by(t, cpcol, nocol, keys, extra=()):
+        out = []
+        for cp in sorted({k[0] for k in keys}):
+            for part in chunks(sorted({k[1] for k in keys if k[0] == cp})):
+                out += L.fetch(t, [f"{cpcol}={lit(cp)}", inlist(nocol, part)] + list(extra))
+        return out
+    def key3(cp, no, sq): return (cp, no, str(sq or 0).strip())
+
+    rows = []
+    # ---- 事務：請購(PRPRDP) → 採購(PRPODP) → 收驗(PRRIDP) → 請款(APPADP→APPAHP)
+    if gp:
+        jobs = [('採購', 'D.PRCPCD', 'D.PRPONO'), ('請購', 'D.PRCPCD', 'D.PRPONO'), ('收驗', 'D.PRCPCD', 'D.PRPONO')]
+        po_r, req_r, rcv_r = L.ex.map(lambda j: fetch_by(j[0], j[1], j[2], gp), jobs)
+        po_map = {key3(x['raw']['CP'], x['code'], x['seq']): x for x in po_r}
+        req_map, rcv_map = {}, {}
+        for x in req_r: req_map.setdefault(key3(x['raw']['CP'], x['raw']['PO'], x['raw']['POSQ']), []).append(x)
+        for x in rcv_r: rcv_map.setdefault(key3(x['raw']['CP'], x['raw']['PO'], x['raw']['POSQ']), []).append(x)
+        rp_of = _rp_for_sources(L, [(x['raw']['CP'], '', '', x['code'], x['seq'], x['raw'].get('INV', '')) for x in rcv_r])
+        for k in sorted(gp, key=lambda k: (po_map[k]['dt'] if k in po_map else ''), reverse=True):
+            rcvs = rcv_map.get(k) or [None]
+            for rc in rcvs:
+                rps = (rp_of.get((rc['raw']['CP'], rc['code'], str(rc['seq']).strip())) if rc else None) or [None]
+                for rp in rps:
+                    rows.append(_row('事務', req_map.get(k, []), po_map.get(k), k, rc, rp, hit.get(k)))
+    # ---- 物料：物料請購(POPRLP) → 物料採購(POPOLP) → 進貨/庫存異動(IMITHP) → 請款
+    if mpo:
+        jobs = [('物料採購', 'D.POCPCD', 'D.POPONO', ()), ('物料請購', 'D.POCPCD', 'D.PORLPO', ())]
+        po_r, req_r = L.ex.map(lambda j: fetch_by(j[0], j[1], j[2], mpo, j[3]), jobs)
+        im_r = []
+        for part in chunks(sorted({k[1] for k in mpo})):
+            im_r += L.fetch('庫存異動', [inlist('D.IMTHPO', part)])
+        po_map = {key3(x['raw']['CP'], x['code'], x['seq']): x for x in po_r}
+        req_map, rcv_map = {}, {}
+        for x in req_r: req_map.setdefault(key3(x['raw']['CP'], x['raw']['PO'], x['raw']['POSQ']), []).append(x)
+        for k, x in po_map.items():   # 物料採購上記的請購單（反查沒對到時補）
+            if not req_map.get(k) and x['raw'].get('PR'):
+                req_map[k] = L.fetch('物料請購', [f"D.POCPCD={lit(k[0])}", f"D.POPRNO={lit(x['raw']['PR'])}", f"D.PORLSQ={num(x['raw']['PRSQ'] or 0)}"], 5)
+        for x in im_r:
+            k = key3(x['raw']['CP'], x['raw']['PO'], x['raw']['POSQ'])
+            if k in mpo: rcv_map.setdefault(k, []).append(x)
+        rp_of = _rp_for_sources(L, [(x['raw']['CP'], x['raw']['PL'], x['raw']['TX'], x['code'], x['seq'], '') for x in rcv_map and sum(rcv_map.values(), [])])
+        for k in sorted(mpo, key=lambda k: (po_map[k]['dt'] if k in po_map else ''), reverse=True):
+            for rc in rcv_map.get(k) or [None]:
+                rps = (rp_of.get((rc['raw']['CP'], rc['code'], str(rc['seq']).strip())) if rc else None) or [None]
+                for rp in rps:
+                    rows.append(_row('物料', req_map.get(k, []), po_map.get(k), k, rc, rp, hit.get(k)))
+    # ---- 接不上採購的單據
+    for r in loose:
+        t = r['ntype']; h = {f"{t} {r['code']}"}
+        if t in ('請購', '物料請購'): rows.append(_row('事務' if t == '請購' else '物料', [r], None, None, None, None, h))
+        elif t == '收驗': rows.append(_row('事務', [], None, None, r, None, h))
+        else: rows.append(_row('費用(無採購)', [], None, None, None, r, h))
+    # 請款 → 付款（APPAHP.APAPNO 或 RP 本身 = APWODP.APVSNO → APWONO = 付款單）
+    pays = _pay_for_rps(L, [x['_rp'] for x in rows if x['_rp']])
+    out, seen = [], set()
+    for x in rows:
+        rp = x.pop('_rp')
+        ps = pays.get((rp['raw'].get('CP', ''), rp['code']), []) if rp else []
+        if rp and (rp['raw'].get('CP', ''), rp['code']) in hit_pay:
+            x['符合的搜尋結果'] = '、'.join(sorted(set(filter(None, x['符合的搜尋結果'].split('、'))) | hit_pay[(rp['raw'].get('CP', ''), rp['code'])]))
+        for p_ in ps or [None]:
+            y = dict(x)
+            if p_:
+                pr, amt = p_
+                y.update({'付款單號': pr['code'], '付款日期': pr['dt'], '本張沖銷金額': amt, '付款單總額': pr['meta'].get('金額', '')})
+            k = tuple(y[c] for c in ('請購單號', '採購單號', '進貨/收驗單號', '請款單號', '付款單號'))
+            if k not in seen: seen.add(k); out.append(y)
+    return out
+
+def _pay_for_rps(L, rps):
+    """{(公司, 請款單): [付款 rec…]}"""
+    res, by = {}, {}
+    for r in rps: by.setdefault(r['raw'].get('CP', ''), {})[r['code']] = r
+    for cp, m in by.items():
+        vs2rp = {}
+        for rpno, r in m.items():
+            for v in (r['raw'].get('APNO'), rpno):
+                if v: vs2rp.setdefault(v, set()).add(rpno)
+        rp2wp = {}
+        for part in chunks(sorted(vs2rp)):
+            for w in L.q(f"SELECT APVSNO VS,APWONO WP,SUM(APWOAM) AM FROM PRDDTA.APWODP WHERE APCPCD={lit(cp)} AND {inlist('APVSNO', part)} GROUP BY APVSNO,APWONO"):
+                if w['WP'] == w['VS']: continue
+                for rpno in vs2rp.get(w['VS'], ()):
+                    d = rp2wp.setdefault(rpno, {}); d[w['WP']] = d.get(w['WP'], 0) + float(w['AM'] or 0)
+        wps = sorted({w for v in rp2wp.values() for w in v})
+        pay = {}
+        for part in chunks(wps):
+            for x in L.fetch('付款', [f"H.APCPCD={lit(cp)}", inlist('H.APPYNO', part)]): pay[x['code']] = x
+        for rpno, ws in rp2wp.items():
+            res[(cp, rpno)] = [(pay[w], f"{ws[w]:.2f}") for w in sorted(ws) if w in pay]
+    return res
+
+def _rp_for_sources(L, srcs):
+    """srcs: [(公司, 廠別, 異動碼, 單號, 序號, 發票)] → {(公司, 單號, 序號): [請款 rec…]}；收驗沒有請款明細時用同發票比對。"""
+    res, rpkeys = {}, {}
+    by = {}
+    for cp, pl, tx, no, sq, inv in srcs: by.setdefault(cp, []).append((pl, tx, no, str(sq).strip(), inv))
+    for cp, lst in by.items():
+        for part in chunks(sorted({x[2] for x in lst})):
+            for a in L.q(f"SELECT DISTINCT APPMNO RP,APTSXC TX,APTSNO NO,APTSNL SQ FROM PRDDTA.APPADP WHERE APCPCD={lit(cp)} AND {inlist('APTSNO', part)} AND (APVVCD IS NULL OR APVVCD<>'Y')"):
+                k = (cp, a['NO'], str(a['SQ']).strip()); rpkeys.setdefault(k, set()).add(a['RP'])
+        invs = sorted({x[4] for x in lst if x[4] and (cp, x[2], x[3]) not in rpkeys})
+        for part in chunks(invs):
+            inv_rp = {}
+            for a in L.q(f"SELECT DISTINCT APPMNO RP,APCFNO INV FROM PRDDTA.APPACP WHERE APCPCD={lit(cp)} AND {inlist('APCFNO', part)} AND (APVVCD IS NULL OR APVVCD<>'Y')"):
+                inv_rp.setdefault(a['INV'], set()).add(a['RP'])
+            for pl, tx, no, sq, inv in lst:
+                if inv in inv_rp and (cp, no, sq) not in rpkeys: rpkeys[(cp, no, sq)] = inv_rp[inv]
+    allrp = {}
+    for cp in {k[0] for k in rpkeys}:
+        nos = sorted({rp for k, v in rpkeys.items() if k[0] == cp for rp in v})
+        for part in chunks(nos):
+            for x in L.fetch('請款', [f"H.APCPCD={lit(cp)}", inlist('H.APPMNO', part)]): allrp[(cp, x['code'])] = x
+    for k, v in rpkeys.items():
+        res[k] = [allrp[(k[0], rp)] for rp in sorted(v) if (k[0], rp) in allrp]
+    return res
+
+def _row(kind, reqs, po, pokey, rc, rp, hits):
+    g = lambda x, f: (x['meta'].get(f, '') if x else '')
+    one = lambda xs, fn: '、'.join(dict.fromkeys(v for v in (fn(x) for x in xs) if v))
+    nosq = lambda x: f"{x['code']}-{x['seq']}" if x and x['seq'] not in ('', None) else (x['code'] if x else '')
+    item_src = po or (reqs[0] if reqs else None) or rc
+    po_no = nosq(po) if po else (f"{pokey[1]}-{pokey[2]}" if pokey else '')
+    return {
+        '類型': kind,
+        '請購單號': one(reqs, nosq), '請購日期': one(reqs, lambda x: x['dt']), '請購人': one(reqs, lambda x: x['meta'].get('請購人', '')),
+        '請購部門': one(reqs, lambda x: x['meta'].get('部門', '')),
+        '品名': g(item_src, '品名'), '規格': g(item_src, '規格'), '請購數量': one(reqs, lambda x: x['meta'].get('數量', '')),
+        '請購備註': one(reqs, lambda x: x['meta'].get('備註', '')),
+        '採購單號': po_no, '採購日期': po['dt'] if po else '', '廠商': g(po, '廠商'),
+        '採購數量': g(po, '採購數量') or g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購備註': g(po, '備註'),
+        '進貨/收驗單號': nosq(rc) if rc else '', '進貨日期': rc['dt'] if rc else '',
+        '進貨數量': (g(rc, '驗收數量') or g(rc, '數量')) if rc else '', '發票': g(rc, '發票'),
+        '進貨備註': (g(rc, '備註') or (g(rc, '異動') if rc and rc['ntype'] == '庫存異動' else '')) if rc else '',
+        '請款單號': rp['code'] if rp else '', '請款日期': rp['dt'] if rp else '', '請款金額': g(rp, '金額'),
+        '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款備註': g(rp, '備註'),
+        '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', '_rp': rp,
+        '符合的搜尋結果': '、'.join(sorted(hits or [])),
+    }
+
+Live.chain_rows = _chain_rows
+
+def export_xlsx(path, L, recs):
+    """Excel：第一頁「請採進請款」一組一列；第二頁「搜尋結果明細」各類別原始欄位。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    chains = L.chain_rows(recs)
+    wb = Workbook(); ws = wb.active; ws.title = '請採進請款'
+    ws.append(CHAIN_COLS)
+    grp = {'請購': 'DDEBF7', '採購': 'E2EFDA', '進貨': 'FFF2CC', '請款': 'FCE4D6', '付款': 'EDE1F5', '本張': 'EDE1F5'}
+    for i, c in enumerate(CHAIN_COLS, 1):
+        cell = ws.cell(1, i); cell.font = Font(bold=True)
+        for k, col in grp.items():
+            if c.startswith(k) or (k == '進貨' and c in ('發票',)) or (k == '採購' and c in ('廠商',)) or (k == '請購' and c in ('品名', '規格')):
+                cell.fill = PatternFill('solid', fgColor=col)
+    band = PatternFill('solid', fgColor='F2F2F2'); last = None; shade = False
+    for r in chains:
+        ws.append([r[c] for c in CHAIN_COLS])
+        key = r['採購單號'] or r['請購單號'] or r['請款單號']
+        if key != last: shade = not shade; last = key
+        if shade:
+            for i in range(1, len(CHAIN_COLS) + 1): ws.cell(ws.max_row, i).fill = band
+    widths = {'品名': 28, '規格': 22, '廠商': 22, '請購備註': 30, '採購備註': 30, '進貨備註': 30, '請款摘要': 30, '請款備註': 30, '符合的搜尋結果': 30}
+    for i, c in enumerate(CHAIN_COLS, 1): ws.column_dimensions[get_column_letter(i)].width = widths.get(c, 14)
+    ws.freeze_panes = 'B2'; ws.auto_filter.ref = ws.dimensions
+    # 明細頁
+    ws2 = wb.create_sheet('搜尋結果明細')
+    keys = []
+    for r in recs:
+        for k in r['meta']:
+            if k not in keys: keys.append(k)
+    ws2.append(['類別', '日期', '單號', '序號', '標題'] + keys)
+    for c in ws2[1]: c.font = Font(bold=True)
+    for r in recs: ws2.append([r['ntype'], r['dt'], r['code'], r['seq'], r['title']] + [r['meta'].get(k, '') for k in keys])
+    ws2.freeze_panes = 'A2'; ws2.auto_filter.ref = ws2.dimensions
+    wb.save(path)
+    return len(chains), len(recs)
+
 # ------------------------------------------------------------------ 命令列
 def main(argv):
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
     a = {'--type': '全部', '--limit': '30'}; q = []; i = 0
     while i < len(argv):
-        if argv[i] in ('--type', '--limit', '--id', '--exclude', '--from', '--to'): a[argv[i]] = argv[i + 1]; i += 2
+        if argv[i] in ('--type', '--limit', '--id', '--exclude', '--from', '--to', '--xlsx'): a[argv[i]] = argv[i + 1]; i += 2
         else: q.append(argv[i]); i += 1
     L = Live(workers=4, on_status=lambda s: print(s, file=sys.stderr))
     try:
@@ -505,6 +841,10 @@ def main(argv):
         text = ' '.join(q)
         if not text: print('用法: erp_live.py <關鍵字...> [--type 類別] [--limit N] [--exclude 字] [--from YYYYMMDD] [--to YYYYMMDD] | --id <id>'); return
         lim = int(a['--limit'])
+        if '--xlsx' in a:   # 匯出 Excel（全部符合資料，不受 --limit 限制）
+            rows, _ = L.search(text, a['--type'], a.get('--exclude', ''), a.get('--from', ''), a.get('--to', ''), 0)
+            nc, nr = export_xlsx(a['--xlsx'], L, rows)
+            print(f"已匯出：請採進請款 {nc} 組、搜尋結果 {nr} 筆 → {a['--xlsx']}"); return
         rows, more = L.search(text, a['--type'], a.get('--exclude', ''), a.get('--from', ''), a.get('--to', ''), lim)
         print(f"關鍵字「{text}」{'/' + a['--type'] if a['--type'] != '全部' else ''} 共 {len(rows)} 筆" + (f"（{','.join(more)} 超過 {lim} 筆，只列最新）" if more else '') + "（即時 ERP）")
         for r in rows:

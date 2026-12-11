@@ -8,6 +8,7 @@
 2. 解壓縮後雙擊 `ERP搜尋.exe`（不用安裝 Python／Java）。
 3. 第一次開啟輸入**自己的 ERP 帳號密碼**，會用 Windows 加密只存在自己電腦。
 4. 需在公司內網或 VPN。詳細操作見 `使用說明.txt`。
+5. **v1.2 起會自動檢查更新**：有新版時按上方「更新到 vX」即可自動下載安裝（帳密保留）。
 
 ## 手機版（Android）
 1. **用手機開這個連結下載安裝檔：https://github.com/t0616tony/erp-search/releases/latest/download/ERP-search.apk**

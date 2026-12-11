@@ -4,7 +4,8 @@ import os, sys, csv, re, time, threading, queue, traceback
 import tkinter as tk
 from tkinter import ttk, font, filedialog, messagebox
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from erp_live import Live, ALL_TYPES
+from erp_live import Live, ALL_TYPES, export_xlsx
+import updater
 from erp_client import NeedCred, LoginFailed, save_cred, clear_cred, load_cred
 
 TYPES = ['全部'] + ALL_TYPES
@@ -19,7 +20,7 @@ def norm_date(s):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title('ERP 搜尋（即時・唯讀）')
+        root.title(f'ERP 搜尋（即時・唯讀） v{updater.APP_VERSION}')
         root.geometry('1100x680')
         try:
             for n in ('TkDefaultFont', 'TkTextFont'):
@@ -32,8 +33,9 @@ class App:
         self.ty = ttk.Combobox(top, values=TYPES, width=8, state='readonly'); self.ty.set('全部'); self.ty.pack(side='left', padx=4)
         self.btn = tk.Button(top, text='搜尋', command=self.search, width=8, state='disabled'); self.btn.pack(side='left', padx=4)
         tk.Button(top, text='清除', command=self.clear, width=6).pack(side='left', padx=2)
-        tk.Button(top, text='匯出 Excel(CSV)', command=self.export).pack(side='left', padx=8)
+        tk.Button(top, text='匯出 Excel', command=self.export).pack(side='left', padx=8)
         tk.Button(top, text='ERP 帳密', command=lambda: self.ask_cred('')).pack(side='left', padx=2)
+        self.upd = tk.Button(top, text='檢查更新', command=lambda: self.check_update(True)); self.upd.pack(side='left', padx=2)
 
         bar = tk.Frame(root); bar.pack(fill='x', padx=10, pady=(0, 6))
         tk.Label(bar, text='日期').pack(side='left')
@@ -77,6 +79,9 @@ class App:
         self.say('連線 ERP 中…（只讀，不會修改資料）')
         threading.Thread(target=self._connect, daemon=True).start()
         root.after(100, self._poll)
+        if updater.last_update_failed():
+            root.after(500, lambda: messagebox.showwarning('更新', '上次自動更新沒有完成（檔案可能被占用）。\n請關閉所有 ERP 搜尋視窗後再按「檢查更新」，或手動下載：\n' + updater.ZIP_URL))
+        root.after(1500, lambda: self.check_update(False))
 
     # ---------- 背景執行（Tk 只能在主執行緒更新畫面）
     def say(self, s): self.status.config(text=s)
@@ -90,6 +95,36 @@ class App:
             self.jobs.put(('needcred', f'ERP 登入失敗：{e}'))
         except Exception as e:
             self.jobs.put(('status', f'連不上 ERP：{e}（請確認在公司內網或已連 VPN）'))
+
+    # ---------- 自動更新（GitHub）
+    def check_update(self, manual):
+        def run():
+            try: self.jobs.put(('update', (manual,) + updater.has_update()))
+            except Exception as e:
+                if manual: self.jobs.put(('update_err', f'檢查更新失敗：{e}（需能連到 github.com）'))
+        threading.Thread(target=run, daemon=True).start()
+        if manual: self.say('檢查更新中…')
+    def _on_update(self, manual, newer, ver):
+        if not newer:
+            self.upd.config(text='檢查更新', bg=self.root.cget('bg'))
+            if manual: messagebox.showinfo('檢查更新', f'目前已是最新版 v{updater.APP_VERSION}。')
+            return
+        self.upd.config(text=f'更新到 v{ver}', bg='#ffd966', command=lambda: self.do_update(ver))
+        if manual: self.do_update(ver)
+        else: self.say(f'有新版 v{ver}（目前 v{updater.APP_VERSION}），按上方「更新到 v{ver}」安裝。')
+    def do_update(self, ver):
+        ok, why = updater.can_self_update()
+        if not ok: messagebox.showwarning('更新', why); return
+        if not messagebox.askyesno('更新', f'要更新到 v{ver} 嗎？\n\n會下載新版（約 50 MB），完成後程式自動關閉、更新、再重新開啟。\nERP 帳密會保留。'):
+            return
+        self.upd.config(state='disabled')
+        def run():
+            try:
+                updater.download_and_install(lambda s: self.jobs.put(('status', s)))
+                self.jobs.put(('update_go', None))
+            except Exception as e:
+                self.jobs.put(('update_err', f'更新失敗：{e}'))
+        threading.Thread(target=run, daemon=True).start()
 
     def ask_cred(self, why):
         """輸入 ERP 帳密（加密存本機，只有自己這個 Windows 帳號能解開）。"""
@@ -128,6 +163,9 @@ class App:
             while True:
                 kind, v = self.jobs.get_nowait()
                 if kind == 'status': self.say(v)
+                elif kind == 'update': self._on_update(*v)
+                elif kind == 'update_err': self.say(v); self.upd.config(state='normal')
+                elif kind == 'update_go': self.say('安裝新版中，程式即將重新開啟…'); self.root.after(300, self.quit)
                 elif kind == 'needcred':
                     self.say(v or '請先設定 ERP 帳號密碼'); self.ask_cred(v)
                 elif kind == 'ready':
@@ -169,20 +207,16 @@ class App:
         if not self.live: return
         q, ty, ex, d1, d2 = self.args()
         if not q and not (d1 or d2): self.say('請先輸入搜尋條件'); return
-        path = filedialog.asksaveasfilename(defaultextension='.csv', filetypes=[('CSV (Excel 可開)', '*.csv')],
-                                            initialfile=f"ERP搜尋_{'_'.join(q.split()) or '日期'}.csv")
+        path = filedialog.asksaveasfilename(defaultextension='.xlsx', filetypes=[('Excel 活頁簿', '*.xlsx')],
+                                            initialfile=f"ERP搜尋_{'_'.join(q.split()) or '日期'}.xlsx")
         if not path: return
-        self.say('匯出中（查 ERP 全部符合資料）…')
+        self.say('匯出中（查 ERP 全部符合資料，並展開 請購→採購→進貨→請款→付款）…')
         def job():
             rows, _ = self.live.search(q, ty, ex, d1, d2, 0)
-            keys = []
-            for r in rows:
-                for k in r['meta']:
-                    if k not in keys: keys.append(k)
-            with open(path, 'w', encoding='utf-8-sig', newline='') as f:
-                w = csv.writer(f); w.writerow(['類別', '日期', '單號', '序號', '標題'] + keys)
-                for r in rows: w.writerow([r['ntype'], r['dt'], r['code'], r['seq'], r['title']] + [r['meta'].get(k, '') for k in keys])
-            return f'已匯出 {len(rows)} 筆 → {path}'
+            nc, nr = export_xlsx(path, self.live, rows)
+            try: os.startfile(path)
+            except Exception: pass
+            return f'已匯出：請採進請款 {nc} 組、搜尋結果 {nr} 筆 → {path}'
         def run():
             try: self.jobs.put(('export', (0, job())))
             except Exception as e: self.jobs.put(('status', f'匯出失敗：{e}'))
