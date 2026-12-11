@@ -165,15 +165,15 @@ def chunks(xs, n=500):
 ALL_TYPES = DOC_TYPES + ['廠商', '品項', '倉庫', '人員', '部門']
 
 class Live:
-    def __init__(self, workers=4, on_status=None):
+    def __init__(self, workers=4, on_status=None, cred=None):
         say = on_status or (lambda s: None)
         say('連線 ERP 中…')
-        first = Erp()  # 先登入一條：帳密錯時只失敗一次，避免多條同時登入導致帳號被鎖
+        first = Erp(cred)  # 先登入一條：帳密錯時只失敗一次，避免多條同時登入導致帳號被鎖
         erps = [first]
         if workers > 1:
             try:
                 with ThreadPoolExecutor(workers - 1) as ex:
-                    erps += list(ex.map(lambda _: Erp(), range(workers - 1)))
+                    erps += list(ex.map(lambda _: Erp(cred), range(workers - 1)))
             except Exception:
                 for e in erps: e.close()
                 raise

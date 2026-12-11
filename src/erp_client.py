@@ -60,8 +60,8 @@ def clear_cred():
 
 class Erp:
     """唯讀查詢。q(sql, max) -> list[dict]。執行緒安全（序列化）。"""
-    def __init__(self):
-        user, pw = load_cred()
+    def __init__(self, cred=None):
+        user, pw = cred if cred else load_cred()   # cred=(帳號, 密碼)：網頁共用模式由登入者自己提供，只放記憶體
         env = dict(os.environ, ERPUSER=user, ERPPW=pw)
         java = os.path.join(RUNTIME, 'jre', 'bin', 'java.exe')
         if not os.path.exists(java): raise ErpError(f'找不到 {java}，程式資料夾不完整，請重新解壓縮')

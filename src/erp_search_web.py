@@ -1,50 +1,80 @@
 # -*- coding: utf-8 -*-
-# ERP 搜尋 網頁版（v1.4 起）。用法：ERP搜尋.exe --web（或雙擊「ERP搜尋網頁版.cmd」）。
-# - 與視窗版共用 erp_live.py／erp_client.py（即時、唯讀 SELECT），帳密同一份（%APPDATA%\ERP搜尋\cred.dat）。
-# - 只聽 127.0.0.1：只有這台電腦自己的瀏覽器開得到，別台電腦連不進來。
-# - 關掉瀏覽器分頁約 90 秒後自動結束並關閉 ERP 連線；也可按頁面上的「結束」。
-import os, sys, json, re, time, threading, tempfile, webbrowser
+# ERP 搜尋 網頁版（v1.4 起）。與視窗版共用 erp_live.py／erp_client.py（即時、唯讀 SELECT）。
+#
+# 兩種模式：
+#   本機模式  ERP搜尋.exe --web           只聽 127.0.0.1:8765，只有自己電腦開得到；帳密與視窗版共用
+#                                          （%APPDATA%\ERP搜尋\cred.dat）。關掉分頁約 90 秒自動結束。
+#   共用模式  ERP搜尋.exe --web --server  聽全部網卡 :8765，公司內網任何電腦輸入 http://<主機>:8765 即可用。
+#                                          每個人用「自己的 ERP 帳密」登入，各自一組 ERP 連線，看得到的資料
+#                                          = 自己帳號的權限。密碼只放記憶體、不存檔；關掉網頁 30 分鐘後自動登出。
+#                                          同一帳號 15 分鐘內登入失敗 2 次就暫停 15 分鐘（避免 ERP 帳號被鎖）。
+import os, sys, json, re, time, threading, tempfile, webbrowser, secrets
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs, quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from erp_live import Live, ALL_TYPES, export_xlsx
 from erp_client import NeedCred, LoginFailed, save_cred, load_cred
 import updater
 
+SERVER = '--server' in sys.argv
 PORT = int(os.environ.get('ERP_WEB_PORT', '8765'))
-IDLE_SECS = 90
+LOCAL_IDLE = 90            # 本機模式：分頁關掉多久後結束程式
+SESSION_IDLE = 30 * 60     # 共用模式：閒置多久自動登出
+MAX_SESSIONS = int(os.environ.get('ERP_WEB_MAX', '10'))   # 共用模式同時登入上限（每人約 2 條 ERP 連線）
+FAIL_MAX, FAIL_WINDOW = 2, 15 * 60
 TYPES = ['全部'] + ALL_TYPES
-ORIGINS = {f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'}
-
-state = {'live': None, 'status': '連線 ERP 中…（只讀，不會修改資料）', 'error': '', 'needcred': False,
-         'connecting': False, 'update': '', 'last': time.time()}
-lock = threading.Lock()
+LOG = os.path.join(os.environ.get('APPDATA', '.'), 'ERP搜尋', 'web_server.log')
 
 def norm_date(s):
     s = (s or '').strip()
     m = re.fullmatch(r'(\d{4})[/\-.]?(\d{1,2})[/\-.]?(\d{1,2})', s)
     return f"{m.group(1)}{int(m.group(2)):02d}{int(m.group(3)):02d}" if m else ''
 
-def connect():
-    with lock:
-        if state['connecting'] or state['live']: return
-        state.update(connecting=True, error='', needcred=False, status='連線 ERP 中…（只讀，不會修改資料）')
+def log(msg):
+    if not SERVER: return
     try:
-        state['live'] = Live(workers=4, on_status=lambda s: state.__setitem__('status', s))
-        state['status'] = '已連線 ERP（即時資料）'
-    except NeedCred:
-        state.update(needcred=True, error='請先輸入自己的 ERP 帳號密碼')
-    except LoginFailed as e:
-        state.update(needcred=True, error=f'ERP 登入失敗：{e}（連續輸錯可能讓帳號被鎖，請小心輸入）')
-    except Exception as e:
-        state['error'] = f'連不上 ERP：{e}（請確認在公司內網或已連 VPN）'
-    finally:
-        state['connecting'] = False
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        with open(LOG, 'a', encoding='utf-8') as f: f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + msg + '\n')
+    except Exception: pass
+
+class Session:
+    def __init__(self, user=''):
+        self.user, self.live, self.error, self.needcred, self.connecting = user, None, '', False, False
+        self.status, self.last = '連線 ERP 中…（只讀，不會修改資料）', time.time()
+
+    def connect(self, cred=None):
+        self.connecting, self.error, self.needcred = True, '', False
+        try:
+            self.live = Live(workers=2 if SERVER else 4, on_status=lambda s: setattr(self, 'status', s), cred=cred)
+            self.status = '已連線 ERP（即時資料）'
+            return True
+        except NeedCred:
+            self.needcred, self.error = True, '請先輸入自己的 ERP 帳號密碼'
+        except LoginFailed as e:
+            self.needcred, self.error = True, f'ERP 登入失敗：{e}（連續輸錯可能讓帳號被鎖，請小心輸入）'
+        except Exception as e:
+            self.error = f'連不上 ERP：{e}（請確認在公司內網或已連 VPN）'
+        finally:
+            self.connecting = False
+        return False
+
+    def close(self):
+        L, self.live = self.live, None
+        if L:
+            try: L.close()
+            except Exception: pass
+
+LOCAL = Session()                 # 本機模式唯一的 session
+SESSIONS = {}                     # 共用模式：cookie → Session
+FAILS = {}                        # 共用模式：帳號 → [失敗時間]
+glock = threading.Lock()
+UPDATE = {'v': ''}
 
 def check_update():
     try:
         newer, v = updater.has_update()
-        if newer: state['update'] = v
+        if newer: UPDATE['v'] = v
     except Exception: pass
 
 def slim(r):
@@ -58,12 +88,25 @@ def args_of(qs):
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
-    def _ok_host(self):   # 擋 DNS rebinding：只接受 localhost / 127.0.0.1
-        return (self.headers.get('Host') or '').split(':')[0] in ('127.0.0.1', 'localhost')
+    def _host(self): return (self.headers.get('Host') or '').strip()
 
-    def _ok_origin(self):  # 擋其他網站偷送 POST（CSRF）
+    def _ok_host(self):
+        if SERVER: return bool(self._host())
+        return self._host().split(':')[0] in ('127.0.0.1', 'localhost')   # 擋 DNS rebinding
+
+    def _ok_origin(self):   # 擋其他網站偷送 POST（CSRF）：Origin 必須是本服務自己
         o = self.headers.get('Origin')
-        return o is None or o in ORIGINS
+        return o is None or o == f'http://{self._host()}'
+
+    def _sid(self):
+        c = SimpleCookie(self.headers.get('Cookie') or '')
+        return c['erpsid'].value if 'erpsid' in c else ''
+
+    def _session(self):
+        if not SERVER: return LOCAL
+        s = SESSIONS.get(self._sid())
+        if s: s.last = time.time()
+        return s
 
     def _send(self, code, body, ctype='application/json; charset=utf-8', extra=()):
         if isinstance(body, (dict, list)): body = json.dumps(body, ensure_ascii=False)
@@ -71,26 +114,32 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store'); self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('X-Content-Type-Options', 'nosniff')
         for k, v in extra: self.send_header(k, v)
         self.end_headers(); self.wfile.write(body)
 
+    def _body(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        return json.loads(self.rfile.read(min(n, 4096)).decode('utf-8') or '{}')
+
     def do_GET(self):
         if not self._ok_host(): return self._send(403, {'error': 'forbidden'})
-        state['last'] = time.time()
-        u = urlparse(self.path); qs = parse_qs(u.query); L = state['live']
+        u = urlparse(self.path); qs = parse_qs(u.query); S = self._session()
         try:
             if u.path == '/':
-                page = PAGE.replace('__TYPES__', json.dumps(TYPES, ensure_ascii=False)).replace('__VER__', updater.APP_VERSION)
+                page = (PAGE.replace('__TYPES__', json.dumps(TYPES, ensure_ascii=False))
+                            .replace('__VER__', updater.APP_VERSION).replace('__SERVER__', 'true' if SERVER else 'false'))
                 return self._send(200, page, 'text/html; charset=utf-8')
             if u.path == '/api/status':
-                user = ''
-                if state['needcred']:
+                if not S: return self._send(200, {'ready': False, 'needcred': True, 'error': '', 'status': '請登入', 'user': '', 'update': UPDATE['v'], 'zip': updater.ZIP_URL})
+                user = S.user
+                if not SERVER and S.needcred:
                     try: user = load_cred()[0]
                     except Exception: pass
-                return self._send(200, {'ready': L is not None, 'status': state['status'], 'error': state['error'],
-                                        'needcred': state['needcred'], 'user': user, 'update': state['update'],
-                                        'zip': updater.ZIP_URL})
-            if not L: return self._send(503, {'error': state['error'] or '尚未連線 ERP'})
+                return self._send(200, {'ready': S.live is not None, 'status': S.status, 'error': S.error, 'needcred': S.needcred,
+                                        'connecting': S.connecting, 'user': user, 'update': UPDATE['v'], 'zip': updater.ZIP_URL})
+            L = S.live if S else None
+            if not L: return self._send(401 if SERVER and not S else 503, {'error': (S and S.error) or '尚未登入 ERP'})
             if u.path == '/api/search':
                 q, ty, ex, d1, d2, lim = args_of(qs)
                 if not q and not (d1 or d2): return self._send(400, {'error': '請輸入關鍵字或日期區間'})
@@ -122,33 +171,69 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._ok_host() or not self._ok_origin(): return self._send(403, {'error': 'forbidden'})
-        state['last'] = time.time()
         p = urlparse(self.path).path
-        if p == '/api/quit':
+        if p == '/api/quit' and not SERVER:
             self._send(200, {'ok': True}); threading.Thread(target=shutdown, daemon=True).start(); return
+        if p == '/api/logout' and SERVER:
+            s = SESSIONS.pop(self._sid(), None)
+            if s: log(f'登出 {s.user} {self.client_address[0]}'); s.close()
+            return self._send(200, {'ok': True}, extra=[('Set-Cookie', 'erpsid=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict')])
         if p == '/api/login':
             try:
-                n = int(self.headers.get('Content-Length') or 0)
-                j = json.loads(self.rfile.read(min(n, 4096)).decode('utf-8'))
-                user, pw = str(j.get('user', '')).strip().upper(), str(j.get('pw', ''))
-                if not user or not pw: return self._send(400, {'error': '請輸入帳號和密碼'})
+                j = self._body(); user, pw = str(j.get('user', '')).strip().upper(), str(j.get('pw', ''))
+            except Exception:
+                return self._send(400, {'error': '帳密格式錯誤'})
+            if not user or not pw: return self._send(400, {'error': '請輸入帳號和密碼'})
+            if not SERVER:
                 save_cred(user, pw); pw = None
-            except Exception as e:
-                return self._send(400, {'error': f'帳密格式錯誤：{e}'})
-            threading.Thread(target=connect, daemon=True).start()
-            return self._send(200, {'ok': True})
+                LOCAL.close(); threading.Thread(target=LOCAL.connect, daemon=True).start()
+                return self._send(200, {'ok': True})
+            return self._login(user, pw)
         self._send(404, {'error': 'not found'})
+
+    def _login(self, user, pw):
+        ip = self.client_address[0]; now = time.time()
+        with glock:
+            f = [t for t in FAILS.get(user, []) if now - t < FAIL_WINDOW]; FAILS[user] = f
+            if len(f) >= FAIL_MAX:
+                return self._send(429, {'error': f'這個帳號剛剛登入失敗 {len(f)} 次，為了避免 ERP 帳號被鎖，請 {int((FAIL_WINDOW - (now - f[0])) / 60) + 1} 分鐘後再試，或先確認密碼。'})
+            old = SESSIONS.pop(self._sid(), None)
+            if sum(1 for x in SESSIONS.values() if x.live or x.connecting) >= MAX_SESSIONS:
+                if old: SESSIONS[self._sid()] = old
+                return self._send(503, {'error': f'目前同時使用人數已滿（{MAX_SESSIONS} 人），請稍後再試。'})
+            sid = secrets.token_urlsafe(32); s = Session(user); SESSIONS[sid] = s
+        if old: old.close()
+        def run(cred):
+            if s.connect(cred): log(f'登入 {user} {ip}')
+            elif s.needcred:
+                with glock: FAILS.setdefault(user, []).append(time.time())
+                log(f'登入失敗 {user} {ip}')
+        threading.Thread(target=run, args=((user, pw),), daemon=True).start(); pw = None
+        return self._send(200, {'ok': True}, extra=[('Set-Cookie', f'erpsid={sid}; Path=/; HttpOnly; SameSite=Strict')])
 
 def shutdown():
     try:
-        if state['live']: state['live'].close()
+        LOCAL.close()
+        for s in list(SESSIONS.values()): s.close()
     finally:
         os._exit(0)
 
 def watchdog():
     while True:
-        time.sleep(10)
-        if time.time() - state['last'] > IDLE_SECS: shutdown()
+        time.sleep(10); now = time.time()
+        if not SERVER:
+            if now - LOCAL.last > LOCAL_IDLE: shutdown()
+            continue
+        with glock:
+            idle = [k for k, s in SESSIONS.items() if not s.connecting and now - s.last > SESSION_IDLE]
+            gone = [SESSIONS.pop(k) for k in idle]
+        for s in gone: log(f'閒置登出 {s.user}'); s.close()
+
+class LocalTouch(H):   # 本機模式：任何請求都算「分頁還開著」
+    def do_GET(self):
+        LOCAL.last = time.time(); super().do_GET()
+    def do_POST(self):
+        LOCAL.last = time.time(); super().do_POST()
 
 PAGE = r'''<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><title>ERP 搜尋（網頁版） v__VER__</title>
@@ -160,6 +245,7 @@ header h1{font-size:16px;margin:0 10px 0 0}header h1 small{color:#888;font-weigh
 input,select,button{font:inherit;padding:5px 8px;border:1px solid #bbb;border-radius:4px;background:#fff}
 #q{width:320px}.d{width:110px}#ex{width:140px}
 button{cursor:pointer}button.pri{background:#2f6fd6;color:#fff;border-color:#2f6fd6}button:disabled{opacity:.5;cursor:default}
+#who{color:#555;font-size:13px}
 #status{color:#666;font-size:13px;padding:4px 14px;background:#fafaf8;border-bottom:1px solid #e5e5e5;min-height:24px}
 #upd{display:none;background:#fff3c4;padding:6px 14px;border-bottom:1px solid #e8d27a;font-size:14px}
 main{flex:1;display:flex;min-height:0}
@@ -174,8 +260,9 @@ dt{color:#666}dd{margin:0;word-break:break-all}
 #rels a{display:block;padding:5px 8px;border-bottom:1px solid #e8e8e8;color:#1a4fa8;text-decoration:none}#rels a:hover{background:#eef4ff}
 .muted{color:#888}#back{margin-bottom:8px}
 #login{display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);align-items:center;justify-content:center}
-#login form{background:#fff;padding:20px 24px;border-radius:8px;width:340px;display:flex;flex-direction:column;gap:10px}
+#login form{background:#fff;padding:20px 24px;border-radius:8px;width:360px;display:flex;flex-direction:column;gap:10px}
 #login h3{margin:0}#lerr{color:#c0392b;font-size:13px}
+@media (max-width:800px){main{flex-direction:column}#left{flex:none;max-height:45vh;border-right:0;border-bottom:1px solid #ddd}#q{width:100%}}
 </style></head><body>
 <header>
  <h1>ERP 搜尋 <small>網頁版 v__VER__</small></h1>
@@ -187,7 +274,9 @@ dt{color:#666}dd{margin:0;word-break:break-all}
  <span>排除 <input id="ex"></span>
  <span>每類最多 <select id="lim"><option>100</option><option selected>300</option><option>1000</option><option>不限</option></select></span>
  <button id="xls" disabled>匯出 Excel</button>
+ <span id="who"></span>
  <button id="cred">ERP 帳密</button>
+ <button id="out" hidden>登出</button>
  <button id="quit" title="關閉查詢服務">結束</button>
 </header>
 <div id="upd"></div>
@@ -197,34 +286,41 @@ dt{color:#666}dd{margin:0;word-break:break-all}
  <div id="right"><button id="back" hidden>← 上一筆</button><div id="me" class="muted">點左邊一筆看單據內容與關聯</div><div id="rels"></div></div>
 </main>
 <div id="login"><form>
- <h3>ERP 帳號密碼</h3>
- <div class="muted" style="font-size:13px">輸入自己登入 ERP 的帳密。會用 Windows 加密只存在這台電腦的你的帳號下。</div>
- <input id="lu" placeholder="帳號" autocomplete="username">
- <input id="lp" type="password" placeholder="密碼" autocomplete="current-password">
+ <h3>登入 ERP 搜尋</h3>
+ <div id="lhint" class="muted" style="font-size:13px"></div>
+ <input id="lu" placeholder="ERP 帳號" autocomplete="username">
+ <input id="lp" type="password" placeholder="ERP 密碼" autocomplete="current-password">
  <div id="lerr"></div>
  <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="lcancel">取消</button><button class="pri">登入</button></div>
 </form></div>
 <script>
-const $=s=>document.querySelector(s), TYPES=__TYPES__;
+const $=s=>document.querySelector(s), TYPES=__TYPES__, SERVER=__SERVER__;
 TYPES.forEach(t=>$('#type').add(new Option(t,t)));
 const say=s=>$('#status').textContent=s, esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let seq=0, hist=[];
+let seq=0, hist=[], ready=false;
+if(SERVER){$('#quit').hidden=true;$('#cred').hidden=true;$('#lcancel').hidden=true;
+ $('#lhint').textContent='請用自己登入 ERP 的帳號密碼。只能查你 ERP 帳號權限內的資料；密碼不會存檔；關掉網頁 30 分鐘後自動登出。連續輸錯可能讓 ERP 帳號被鎖，請小心輸入。'}
+else $('#lhint').textContent='輸入自己登入 ERP 的帳密。會用 Windows 加密只存在這台電腦的你的帳號下。';
 function params(){return new URLSearchParams({q:$('#q').value,type:$('#type').value,ex:$('#ex').value,d1:$('#d1').value,d2:$('#d2').value,limit:$('#lim').value})}
-async function api(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+async function api(u){const r=await fetch(u);const j=await r.json();if(r.status===401){ready=false;setReady(false);poll();throw new Error('請重新登入（可能閒置太久已自動登出）')}if(!r.ok)throw new Error(j.error||r.status);return j}
+function setReady(v){ready=v;$('#go').disabled=$('#xls').disabled=!v;$('#out').hidden=!(SERVER&&v)}
 function showLogin(err,user){$('#lerr').textContent=err||'';if(user&&!$('#lu').value)$('#lu').value=user;$('#login').style.display='flex';($('#lu').value?$('#lp'):$('#lu')).focus()}
-async function poll(){try{const j=await api('/api/status');
- if(j.update){$('#upd').style.display='block';$('#upd').innerHTML=`有新版 v${esc(j.update)}：請開「ERP搜尋.exe」（視窗版）按上方「更新到 v${esc(j.update)}」自動更新，或<a href="${esc(j.zip)}">手動下載</a>。`}
- if(j.ready){$('#go').disabled=$('#xls').disabled=false;say('已連線 ERP（即時資料）。關鍵字可空白分隔多個（同時符合）；日期 20260101 或 2026/01/01');return}
- if(j.needcred){say(j.error);showLogin(j.error,j.user);return}
- if(j.error){say(j.error);return}
- say(j.status)}catch(e){say('查詢服務沒有回應（可能已結束，請重新開啟「ERP搜尋網頁版」）');return}setTimeout(poll,700)}
+async function poll(){let j;try{const r=await fetch('/api/status');j=await r.json()}catch(e){say(SERVER?'連不到查詢主機，請稍後再試或通知管理人':'查詢服務沒有回應（可能已結束，請重新開啟「ERP搜尋網頁版」）');return}
+ if(j.update&&!SERVER){$('#upd').style.display='block';$('#upd').innerHTML=`有新版 v${esc(j.update)}：請開「ERP搜尋.exe」（視窗版）按上方「更新到 v${esc(j.update)}」自動更新，或<a href="${esc(j.zip)}">手動下載</a>。`}
+ $('#who').textContent=SERVER&&j.user?`使用者：${j.user}`:'';
+ if(j.ready){setReady(true);say('已連線 ERP（即時資料）。關鍵字可空白分隔多個（同時符合）；日期 20260101 或 2026/01/01');return}
+ setReady(false);
+ if((j.needcred||SERVER)&&!j.connecting){say(j.error||'請先登入');showLogin(j.error,j.user);return}
+ if(j.error&&!j.connecting){say(j.error);return}
+ say(j.status);setTimeout(poll,700)}
 $('#login form').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value.trim(),p=$('#lp').value;if(!u||!p){$('#lerr').textContent='請輸入帳號和密碼';return}
  try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:u,pw:p})});const j=await r.json();if(!r.ok)throw new Error(j.error)}
  catch(err){$('#lerr').textContent=err.message;return}
- $('#lp').value='';$('#login').style.display='none';say('登入中…');setTimeout(poll,500)};
+ $('#lp').value='';$('#login').style.display='none';say('登入 ERP 中…（約需 5～10 秒）');setTimeout(poll,800)};
 $('#lcancel').onclick=()=>$('#login').style.display='none';
 $('#cred').onclick=()=>showLogin('');
-async function search(){if($('#go').disabled)return;const my=++seq;say('查詢 ERP 中…');
+$('#out').onclick=async()=>{await fetch('/api/logout',{method:'POST'}).catch(()=>{});setReady(false);$('#rows').innerHTML='';$('#me').className='muted';$('#me').textContent='點左邊一筆看單據內容與關聯';$('#rels').innerHTML='';$('#who').textContent='';say('已登出');showLogin('')};
+async function search(){if(!ready)return;const my=++seq;say('查詢 ERP 中…');
  try{const j=await api('/api/search?'+params());if(my!==seq)return;
   $('#rows').innerHTML=j.rows.map(r=>`<tr class="r" data-id="${esc(r.id)}"><td class="t"><span class="tag">${esc(r.ntype)}</span></td><td class="dt">${esc(r.dt)}</td><td>${esc(r.title)}</td></tr>`).join('');
   let m=`找到 ${j.rows.length} 筆（${j.secs} 秒，即時 ERP）`;if(j.more.length)m+=`；${j.more.join('、')} 超過上限，只列最新（可加條件或調高上限／匯出）`;say(m)}
@@ -246,21 +342,27 @@ $('#go').onclick=search;
 $('#clr').onclick=()=>{['#q','#d1','#d2','#ex'].forEach(s=>$(s).value='');$('#type').value='全部';$('#rows').innerHTML='';$('#me').className='muted';$('#me').textContent='點左邊一筆看單據內容與關聯';delete $('#me').dataset.id;$('#rels').innerHTML='';hist=[];$('#back').hidden=true;say('已清除');$('#q').focus()};
 $('#xls').onclick=()=>{const p=params();if(!p.get('q').trim()&&!p.get('d1')&&!p.get('d2')){say('請先輸入搜尋條件');return}
  say('匯出中（查 ERP 全部符合資料，並展開 請購→採購→進貨→請款→付款）…完成後會出現在瀏覽器的下載');location.href='/api/export?'+p};
-$('#quit').onclick=async()=>{try{await fetch('/api/quit',{method:'POST'})}catch(e){}say('查詢服務已結束，可以關閉這個分頁');$('#go').disabled=$('#xls').disabled=true};
-setInterval(()=>fetch('/api/status').catch(()=>{}),30000);  // 心跳：分頁開著就不會自動結束
+$('#quit').onclick=async()=>{try{await fetch('/api/quit',{method:'POST'})}catch(e){}say('查詢服務已結束，可以關閉這個分頁');setReady(false)};
+setInterval(()=>fetch('/api/status').catch(()=>{}),30000);  // 心跳：分頁開著就不會自動結束／登出
 poll();
 </script></body></html>'''
 
 def main():
+    host = '0.0.0.0' if SERVER else '127.0.0.1'
     url = f'http://127.0.0.1:{PORT}/'
     try:
-        srv = ThreadingHTTPServer(('127.0.0.1', PORT), H)
+        srv = ThreadingHTTPServer((host, PORT), H if SERVER else LocalTouch)
     except OSError:   # 已經開著：直接開瀏覽器到那個分頁
-        webbrowser.open(url); return
-    threading.Thread(target=connect, daemon=True).start()
-    threading.Thread(target=check_update, daemon=True).start()
+        if not SERVER: webbrowser.open(url)
+        return
+    srv.daemon_threads = True
+    if not SERVER:
+        threading.Thread(target=LOCAL.connect, daemon=True).start()
+        threading.Thread(target=check_update, daemon=True).start()
+    else:
+        log(f'共用模式啟動，埠 {PORT}，同時上限 {MAX_SESSIONS} 人')
     threading.Thread(target=watchdog, daemon=True).start()
-    if '--no-browser' not in sys.argv: webbrowser.open(url)
+    if not SERVER and '--no-browser' not in sys.argv: webbrowser.open(url)
     srv.serve_forever()
 
 if __name__ == '__main__':
