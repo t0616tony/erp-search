@@ -9,6 +9,7 @@
 #                                          = 自己帳號的權限。密碼只放記憶體、不存檔；關掉網頁 30 分鐘後自動登出。
 #                                          同一帳號 15 分鐘內登入失敗 2 次就暫停 15 分鐘（避免 ERP 帳號被鎖）。
 import os, sys, json, re, time, threading, tempfile, webbrowser, secrets
+from collections import deque
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs, quote
@@ -31,8 +32,14 @@ def norm_date(s):
     m = re.fullmatch(r'(\d{4})[/\-.]?(\d{1,2})[/\-.]?(\d{1,2})', s)
     return f"{m.group(1)}{int(m.group(2)):02d}{int(m.group(3)):02d}" if m else ''
 
+EVENTS = deque(maxlen=300)   # 共用模式：監看視窗「最近活動」（只放記憶體）
+
+def event(msg):
+    if SERVER: EVENTS.append((time.time(), msg))
+
 def log(msg):
     if not SERVER: return
+    event(msg)
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         with open(LOG, 'a', encoding='utf-8') as f: f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + msg + '\n')
@@ -42,6 +49,7 @@ class Session:
     def __init__(self, user=''):
         self.user, self.live, self.error, self.needcred, self.connecting = user, None, '', False, False
         self.status, self.last = '連線 ERP 中…（只讀，不會修改資料）', time.time()
+        self.ip, self.since, self.nsearch = '', time.time(), 0
 
     def connect(self, cred=None):
         self.connecting, self.error, self.needcred = True, '', False
@@ -68,6 +76,7 @@ class Session:
 LOCAL = Session()                 # 本機模式唯一的 session
 SESSIONS = {}                     # 共用模式：cookie → Session
 FAILS = {}                        # 共用模式：帳號 → [失敗時間]
+BLOCK = {}                        # 共用模式：管理者踢出並暫停的帳號 → 解除時間
 glock = threading.Lock()
 UPDATE = {'v': ''}
 
@@ -144,6 +153,7 @@ class H(BaseHTTPRequestHandler):
                 q, ty, ex, d1, d2, lim = args_of(qs)
                 if not q and not (d1 or d2): return self._send(400, {'error': '請輸入關鍵字或日期區間'})
                 t0 = time.time(); rows, more = L.search(q, ty, ex, d1, d2, lim)
+                if SERVER: S.nsearch += 1; event(f'搜尋 {S.user}：{len(rows)} 筆，{time.time() - t0:.1f} 秒')
                 return self._send(200, {'rows': [slim(r) for r in rows], 'more': list(more), 'errors': list(getattr(L, 'last_errors', {}) or {}), 'secs': round(time.time() - t0, 1)})
             if u.path == '/api/detail':
                 t0 = time.time(); me, rels = L.detail((qs.get('id') or [''])[0])
@@ -194,6 +204,8 @@ class H(BaseHTTPRequestHandler):
     def _login(self, user, pw):
         ip = self.client_address[0]; now = time.time()
         with glock:
+            if BLOCK.get(user, 0) > now:
+                return self._send(403, {'error': f'主機管理者已暫停這個帳號使用共用網址，請 {int((BLOCK[user] - now) / 60) + 1} 分鐘後再試。'})
             f = [t for t in FAILS.get(user, []) if now - t < FAIL_WINDOW]; FAILS[user] = f
             if len(f) >= FAIL_MAX:
                 return self._send(429, {'error': f'這個帳號剛剛登入失敗 {len(f)} 次，為了避免 ERP 帳號被鎖，請 {int((FAIL_WINDOW - (now - f[0])) / 60) + 1} 分鐘後再試，或先確認密碼。'})
@@ -201,7 +213,7 @@ class H(BaseHTTPRequestHandler):
             if sum(1 for x in SESSIONS.values() if x.live or x.connecting) >= MAX_SESSIONS:
                 if old: SESSIONS[self._sid()] = old
                 return self._send(503, {'error': f'目前同時使用人數已滿（{MAX_SESSIONS} 人），請稍後再試。'})
-            sid = secrets.token_urlsafe(32); s = Session(user); SESSIONS[sid] = s
+            sid = secrets.token_urlsafe(32); s = Session(user); s.ip = ip; SESSIONS[sid] = s
         if old: old.close()
         def run(cred):
             if s.connect(cred): log(f'登入 {user} {ip}')
@@ -228,6 +240,24 @@ def watchdog():
             idle = [k for k, s in SESSIONS.items() if not s.connecting and now - s.last > SESSION_IDLE]
             gone = [SESSIONS.pop(k) for k in idle]
         for s in gone: log(f'閒置登出 {s.user}'); s.close()
+
+def kick(sid, block_min=0):
+    """監看視窗「踢出」：立刻登出這個人（關掉他的 ERP 連線）；block_min>0 時這個帳號暫停登入幾分鐘。"""
+    with glock:
+        s = SESSIONS.pop(sid, None)
+        if s and block_min: BLOCK[s.user] = time.time() + block_min * 60
+    if s:
+        log(f'管理者踢出 {s.user} {s.ip}' + (f'，暫停 {block_min} 分鐘' if block_min else '')); s.close()
+    return s is not None
+
+def unblock_all():
+    with glock: n = len(BLOCK); BLOCK.clear()
+    if n: log(f'管理者解除暫停 {n} 個帳號')
+
+def snapshot():
+    with glock: ss = list(SESSIONS.items())
+    return [{'sid': k, 'blocked': BLOCK.get(s.user, 0) > time.time(), 'user': s.user, 'ip': s.ip, 'since': s.since, 'last': s.last, 'n': s.nsearch,
+             'state': '已連線' if s.live else ('連線中…' if s.connecting else (s.error[:30] or '未連線'))} for k, s in ss]
 
 class LocalTouch(H):   # 本機模式：任何請求都算「分頁還開著」
     def do_GET(self):
@@ -302,7 +332,7 @@ if(SERVER){$('#quit').hidden=true;$('#cred').hidden=true;$('#lcancel').hidden=tr
  $('#lhint').textContent='請用自己登入 ERP 的帳號密碼。只能查你 ERP 帳號權限內的資料；密碼不會存檔；關掉網頁 30 分鐘後自動登出。連續輸錯可能讓 ERP 帳號被鎖，請小心輸入。'}
 else $('#lhint').textContent='輸入自己登入 ERP 的帳密。會用 Windows 加密只存在這台電腦的你的帳號下。';
 function params(){return new URLSearchParams({q:$('#q').value,type:$('#type').value,ex:$('#ex').value,d1:$('#d1').value,d2:$('#d2').value,limit:$('#lim').value})}
-async function api(u){const r=await fetch(u);const j=await r.json();if(r.status===401){ready=false;setReady(false);poll();throw new Error('請重新登入（可能閒置太久已自動登出）')}if(!r.ok)throw new Error(j.error||r.status);return j}
+async function api(u){const r=await fetch(u);const j=await r.json();if(r.status===401){ready=false;setReady(false);poll();throw new Error('請重新登入（可能閒置太久自動登出，或被主機管理者登出）')}if(!r.ok)throw new Error(j.error||r.status);return j}
 function setReady(v){ready=v;$('#go').disabled=$('#xls').disabled=!v;$('#out').hidden=!(SERVER&&v)}
 function showLogin(err,user){$('#lerr').textContent=err||'';if(user&&!$('#lu').value)$('#lu').value=user;$('#login').style.display='flex';($('#lu').value?$('#lp'):$('#lu')).focus()}
 async function poll(){let j;try{const r=await fetch('/api/status');j=await r.json()}catch(e){say(SERVER?'連不到查詢主機，請稍後再試或通知管理人':'查詢服務沒有回應（可能已結束，請重新開啟「ERP搜尋網頁版」）');return}
@@ -347,22 +377,46 @@ setInterval(()=>fetch('/api/status').catch(()=>{}),30000);  // 心跳：分頁�
 poll();
 </script></body></html>'''
 
+class Server(ThreadingHTTPServer):
+    """獨占埠號：Windows 上預設的 SO_REUSEADDR 會讓第二份程式綁到同一個埠、把連線搶走，
+    導致「已經開著」偵測不到、兩份主機同時跑（v1.6 修正）。"""
+    allow_reuse_address = False
+    def server_bind(self):
+        import socket
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
 def main():
     host = '0.0.0.0' if SERVER else '127.0.0.1'
     url = f'http://127.0.0.1:{PORT}/'
     try:
-        srv = ThreadingHTTPServer((host, PORT), H if SERVER else LocalTouch)
-    except OSError:   # 已經開著：直接開瀏覽器到那個分頁
+        srv = Server((host, PORT), H if SERVER else LocalTouch)
+    except OSError:   # 已經開著：本機模式開瀏覽器到那個分頁；共用主機叫出已在執行那份的監看視窗
         if not SERVER: webbrowser.open(url)
+        elif os.name == 'nt':
+            try:
+                import host_monitor; host_monitor.show_running()
+            except Exception: pass
         return
     srv.daemon_threads = True
     if not SERVER:
         threading.Thread(target=LOCAL.connect, daemon=True).start()
         threading.Thread(target=check_update, daemon=True).start()
     else:
-        log(f'共用模式啟動，埠 {PORT}，同時上限 {MAX_SESSIONS} 人')
+        log(f'共用模式啟動（v{updater.APP_VERSION}），埠 {PORT}，同時上限 {MAX_SESSIONS} 人')
     threading.Thread(target=watchdog, daemon=True).start()
     if not SERVER and '--no-browser' not in sys.argv: webbrowser.open(url)
+    if SERVER and '--no-tray' not in sys.argv and os.name == 'nt':
+        # 共用主機：右下角圖示＋監看視窗（v1.6）。網頁服務在背景執行緒，視窗關掉（縮回右下角）也照常服務。
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            import host_monitor
+            host_monitor.run(PORT, MAX_SESSIONS, snapshot, EVENTS, LOG, shutdown, show='--show' in sys.argv, on_kick=kick, on_unblock=unblock_all)
+        except Exception as e:      # 圖示／視窗出問題也不影響服務
+            log(f'監看視窗無法開啟：{e}')
+            threading.Event().wait()
+        shutdown(); return
     srv.serve_forever()
 
 if __name__ == '__main__':

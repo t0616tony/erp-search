@@ -230,6 +230,16 @@ class Live {
           big = big.concat(idx.get(K(fl, cp, no, '0')) || []);
           if (sq !== '' && sq !== '0') small = small.concat(idx.get(K(fl, cp, no, sq)) || []);
         }
+        // 整張小備註（同 erp_live.py）：同一張單每一項的小備註「第1項：…／第2項：…」，兩項以上才列
+        const bysq = new Map();
+        for (const fl of fls) for (const [k, rms] of idx) {
+          const [kfl, kcp, kno, ksq] = k.split('\u0001');
+          if (kfl !== fl || kcp !== cp || kno !== no || ksq === '' || ksq === '0') continue;
+          if (!bysq.has(ksq)) bysq.set(ksq, []);
+          for (const rm of rms) if (!bysq.get(ksq).includes(rm)) bysq.get(ksq).push(rm);
+        }
+        if (bysq.size >= 2) r.meta['整張小備註'] = [...bysq].sort((x, y) => (parseInt(x[0], 10) || 0) - (parseInt(y[0], 10) || 0))
+          .map(([s, v]) => `第${s}項：${v.join('；')}`).join(' ／ ');
       }
       big = uniq(big); small = uniq(small);
       let tag = '';

@@ -359,7 +359,8 @@ class Live:
 
     def attach_rmk(self, t, recs):
         """備註分兩層（2026-12-14）：
-        meta['大備註']＝單頭備註（備註序號 0，整張單共用）；meta['小備註']＝這一項的明細備註。
+        meta['大備註']＝單頭備註（備註序號 0，整張單共用）；meta['小備註']＝這一項的明細備註；
+        meta['整張小備註']＝同一張單每一項的小備註（兩項以上有小備註時才有）。
         請款的大備註就是摘要欄，小備註是請款明細 APTPMK，整張單列出「第N項：…」。
         標題尾端附〔大備註 …〕〔小備註 …〕各前 20 字。"""
         if t not in RMK or not recs: return recs
@@ -381,6 +382,14 @@ class Live:
                 for fl in fls:
                     big += idx.get((fl, cp, no, '0'), [])
                     if sq not in ('', '0'): small += idx.get((fl, cp, no, sq), [])
+                # 整張小備註（2026-12-14）：同一張單每一項的小備註都列出來「第1項：…／第2項：…」，
+                # 找到其中一項時也看得到其他項寫了什麼（只有一項有小備註時不重複列）。
+                bysq = {}
+                for fl in fls:
+                    for s, rm in bydoc.get((fl, cp, no), []):
+                        if s not in ('', '0') and rm not in bysq.setdefault(s, []): bysq[s].append(rm)
+                if len(bysq) >= 2:
+                    r['meta']['整張小備註'] = ' ／ '.join(f"第{s}項：{'；'.join(v)}" for s, v in sorted(bysq.items(), key=lambda x: int(x[0]) if x[0].isdigit() else 0))
             big, small = uniq(big), uniq(small)
             tag = ''
             if big:
