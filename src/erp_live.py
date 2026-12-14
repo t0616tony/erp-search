@@ -30,26 +30,36 @@ def num(s):
 
 # ------------------------------------------------------------------ 主檔快取
 class Masters:
-    def __init__(self, erp):
-        q = erp.q
-        self.party = {r['UTOBNO']: (r['UTOBCN'], r['UTOBCA']) for r in q("SELECT UTOBNO,UTOBCN,UTOBCA FROM PRDDTA.UTOBJP")}
-        self.emp = {r['HREMNO']: r['HRECNM'] for r in q("SELECT HREMNO,HRECNM FROM PRDDTA.HREPMP")}
+    def __init__(self, q, ex=None):
+        """q(sql)->rows。有 ex（執行緒池）時各主檔平行載入（2026-12-14）。"""
+        SQL = {'party': "SELECT UTOBNO,UTOBCN,UTOBCA FROM PRDDTA.UTOBJP", 'emp': "SELECT HREMNO,HRECNM FROM PRDDTA.HREPMP",
+               'dept': "SELECT HRCPCD,HRDEPT,HRDPNM,HRDPAB FROM PRDDTA.HRDPTP", 'wh1': "SELECT PRWHSC,PRWHSD FROM PRDDTA.PRWHSP",
+               'wh2': "SELECT IMWHCD,IMWHNM FROM PRDDTA.IMWHSP", 'mv': "SELECT IMTHTX,IMTHTY,IMTXDS FROM PRDDTA.IMTXCP",
+               'item': "SELECT IMITNO,IMICDS,IMISPC FROM PRDDTA.IMITMP",
+               'leg1': "SELECT HRDEPT,HRDPNM FROM PRDDTA.HRDPTP0620 WHERE HRCPCD='SDTI'", 'leg2': "SELECT HRDEPT,HRDPNM FROM PRDDTA1228.HRDPTP WHERE HRCPCD='SDTI'",
+               'leg3': "SELECT HRDEPT,HRDPNM FROM SDTLIB.HRDPTP WHERE HRCPCD='SDTI'"}
+        def one(k):
+            try: return k, q(SQL[k])
+            except Exception:
+                if k.startswith('leg'): return k, []   # 舊部門備份檔查不到不影響
+                raise
+        R = dict(ex.map(one, list(SQL)) if ex else map(one, list(SQL)))
+        self.party = {r['UTOBNO']: (r['UTOBCN'], r['UTOBCA']) for r in R['party']}
+        self.emp = {r['HREMNO']: r['HRECNM'] for r in R['emp']}
         self.dept_cc, self.dept_code = {}, {}
-        for r in q("SELECT HRCPCD,HRDEPT,HRDPNM,HRDPAB FROM PRDDTA.HRDPTP"):
+        for r in R['dept']:
             if not r['HRDEPT']: continue
             self.dept_cc[(r['HRCPCD'], r['HRDEPT'])] = (r['HRDPNM'], r['HRDPAB'])
             if r['HRDPNM']: self.dept_code.setdefault(r['HRDEPT'], {}).setdefault(r['HRDPNM'], r['HRDPAB'])
         self.dept_leg = {}
-        for sql in ("SELECT HRDEPT,HRDPNM FROM PRDDTA.HRDPTP0620 WHERE HRCPCD='SDTI'", "SELECT HRDEPT,HRDPNM FROM PRDDTA1228.HRDPTP WHERE HRCPCD='SDTI'", "SELECT HRDEPT,HRDPNM FROM SDTLIB.HRDPTP WHERE HRCPCD='SDTI'"):
-            try:
-                for r in q(sql):
-                    if r['HRDEPT'] and r['HRDPNM']: self.dept_leg.setdefault(r['HRDEPT'], r['HRDPNM'])
-            except Exception: pass
-        self.wh = {r['PRWHSC']: r['PRWHSD'] for r in q("SELECT PRWHSC,PRWHSD FROM PRDDTA.PRWHSP")}
-        for r in q("SELECT IMWHCD,IMWHNM FROM PRDDTA.IMWHSP"):
+        for k in ('leg1', 'leg2', 'leg3'):
+            for r in R[k]:
+                if r['HRDEPT'] and r['HRDPNM']: self.dept_leg.setdefault(r['HRDEPT'], r['HRDPNM'])
+        self.wh = {r['PRWHSC']: r['PRWHSD'] for r in R['wh1']}
+        for r in R['wh2']:
             if r['IMWHCD'] and not self.wh.get(r['IMWHCD']): self.wh[r['IMWHCD']] = r['IMWHNM']
-        self.mv = {(r['IMTHTX'], r['IMTHTY']): r['IMTXDS'] for r in q("SELECT IMTHTX,IMTHTY,IMTXDS FROM PRDDTA.IMTXCP")}
-        self.item = {r['IMITNO']: (r['IMICDS'], r['IMISPC']) for r in q("SELECT IMITNO,IMICDS,IMISPC FROM PRDDTA.IMITMP")}
+        self.mv = {(r['IMTHTX'], r['IMTHTY']): r['IMTXDS'] for r in R['mv']}
+        self.item = {r['IMITNO']: (r['IMICDS'], r['IMISPC']) for r in R['item']}
 
     # 名稱
     def pname(self, c): t = self.party.get(c); return (t[1] or t[0]) if t else ''
@@ -159,44 +169,102 @@ RMK = {
  '請款':     ('PRDDTA.APPADP', 'APCPCD', 'APPMNO', None, 'APTPMK', 'APPMSQ', None, (), ('H.APCPCD', 'H.APPMNO', None)),
 }
 
+# 本機文字快取（2026-12-14）：把各單據「拿來比對的欄位」整批載入記憶體，搜尋在本機比對完，
+# 只用單號向 ERP 撈符合的那幾筆（走索引，約 0.05 秒）。%關鍵字% 不再對 AS/400 全表掃描（原本請款 3～5 秒）。
+#  - 新單：另外補查「單號 > 快取最大單號」的資料（約 0.1 秒），剛開的單也查得到。
+#  - 改過的舊單：背景每 CACHE_TTL 秒整批重載一次；載入失敗就繼續用舊快取，快取還沒好時走原本的 SQL 比對。
+#  - 庫存異動（52 萬筆）、付款、採購變更不快取：本來就只用前綴/IN 查，已經很快。
+CACHE_TYPES = ['請購', '物料請購', '採購', '物料採購', '收驗', '請款']
+CACHE_TTL = 300
+
+def _sel_map(sel):
+    m = {}
+    for part in sel.split(','):
+        expr, alias = part.strip().rsplit(' ', 1)
+        m[alias] = expr
+    return m
+
+def cache_spec(t):
+    d = T[t]; km = _sel_map(d['sel'])
+    cols = list(dict.fromkeys(d.get('like', []) + d.get('pref', []) + [c for _, c in d.get('codes', [])]))
+    sql = (f"SELECT {km['CP']} CP,{km['NO']} NO,{km['SQ']} SQ,{d['dt']} DT," + ','.join(f"{c} C{i}" for i, c in enumerate(cols))
+           + f" FROM {d['frm']}")
+    return dict(cols=cols, sql=sql, cp=km['CP'], no=km['NO'], sq=km['SQ'])
+
 def chunks(xs, n=500):
     xs = list(xs)
     for i in range(0, len(xs), n): yield xs[i:i + n]
 ALL_TYPES = DOC_TYPES + ['廠商', '品項', '倉庫', '人員', '部門']
 
+NET_ERR = ('timed out', 'timeout', 'establish the connection', 'connection refused', 'connection reset', 'unknownhost', 'no route', 'network')
+
+def _new_erp(tries=3, cred=None):
+    """開一條 ERP 連線；AS/400 偶爾連線逾時，最多重試 tries 次（2026-12-14）。
+    只重試網路類錯誤；帳密錯誤、密碼過期、帳號停用等**不重試**（重試會讓 ERP 帳號被鎖）。"""
+    import time
+    for i in range(tries):
+        try: return Erp(cred) if cred else Erp()
+        except Exception as e:
+            if i == tries - 1 or not any(k in str(e).lower() for k in NET_ERR): raise
+            time.sleep(1 + 2 * i)
+
 class Live:
-    def __init__(self, workers=4, on_status=None, cred=None):
+    def __init__(self, workers=4, on_status=None, cred=None, cache=True):
+        import time
         say = on_status or (lambda s: None)
         say('連線 ERP 中…')
-        first = Erp(cred)  # 先登入一條：帳密錯時只失敗一次，避免多條同時登入導致帳號被鎖
-        erps = [first]
+        self._cred = cred
+        first = _new_erp(cred=cred)  # 先登入一條：帳密錯時只失敗一次，避免多條同時登入導致帳號被鎖
+        erps, errs = [first], []
         if workers > 1:
-            try:
-                with ThreadPoolExecutor(workers - 1) as ex:
-                    erps += list(ex.map(lambda _: Erp(cred), range(workers - 1)))
-            except Exception:
-                for e in erps: e.close()
-                raise
+            with ThreadPoolExecutor(workers - 1) as ex:
+                futs = [ex.submit(_new_erp, 3, cred) for _ in range(workers - 1)]
+            for f in futs:
+                try: erps.append(f.result())
+                except Exception as e: errs.append(e)   # 其他條連不上：用已連上的照常運作
         self.pool = queue.Queue()
         for e in erps: self.pool.put(e)
         self.erps = erps
+        self._erps_lock = threading.Lock()
+        self.ex = ThreadPoolExecutor(max(workers * 3, 12))   # 工作數 > 連線數：本機比對與等 ERP 可以重疊
+        self.ex2 = ThreadPoolExecutor(8)                     # 給 _search_cached 內部平行用，避免與外層搶同一池而卡住
+        self.last_errors = {}
         say('載入主檔（廠商/員工/部門/倉庫/品名）…')
-        self.m = self.run(Masters)
-        self.ex = ThreadPoolExecutor(workers)
+        self.m = Masters(self.q, self.ex)
         self._rmk, self._rmk_at, self._rmk_lock = {}, 0, threading.Lock()
+        self._rmk_busy = False
         say('載入備註…')
         self.load_rmk(force=True)
+        # 本機文字快取：背景載入，載好前搜尋走原本的 SQL 比對（2026-12-14）
+        self._tc, self._tc_lock, self._stop = {}, threading.Lock(), threading.Event()
+        if cache:
+            threading.Thread(target=self._tc_loop, daemon=True).start()
 
     def run(self, fn):
+        """借一條連線執行；查詢服務掛掉時自動重開一條再試一次（2026-12-14）。"""
         e = self.pool.get()
-        try: return fn(e)
+        try:
+            try: return fn(e)
+            except ErpError:
+                if e.p.poll() is None: raise          # 服務還活著＝SQL 本身的錯誤，不重試
+                try: e.close()
+                except Exception: pass
+                e2 = _new_erp(cred=getattr(self, '_cred', None))
+                with self._erps_lock:
+                    self.erps = [x for x in self.erps if x is not e] + [e2]
+                e = e2
+                return fn(e)
         finally: self.pool.put(e)
 
     def q(self, sql, mx=0):
         return self.run(lambda e: e.q(sql, mx))
 
     def close(self):
-        for e in self.erps: e.close()
+        try: self._stop.set()
+        except Exception: pass
+        for e in list(self.erps):
+            try: e.close()
+            except Exception: pass
 
     # ---------------- 條件
     def _kw_cond(self, t, w):
@@ -226,29 +294,48 @@ class Live:
     RMK_SQL = {
         'PRDDTA.PRRMKP': "SELECT PRFLNM FL,PRCPCD CP,PRNONO NO,PRNOSQ SQ,PRRMSQ RS,PRREMK RM FROM PRDDTA.PRRMKP WHERE PRREMK<>''",
         'PRDDTA.PORMKP': "SELECT POFLNM FL,POCPCD CP,PONONO NO,PONOSQ SQ,PORMSQ RS,POREMK RM FROM PRDDTA.PORMKP WHERE POREMK<>''",
-        'PRDDTA.APPADP': "SELECT '' FL,APCPCD CP,APPMNO NO,0 SQ,APPMSQ RS,APTPMK RM FROM PRDDTA.APPADP WHERE APTPMK<>'' AND (APVVCD IS NULL OR APVVCD<>'Y')",
+        # 請款：SQ 用明細項次 APPMSQ，才能標出「第幾項」的小備註（2026-12-14）
+        'PRDDTA.APPADP': "SELECT '' FL,APCPCD CP,APPMNO NO,APPMSQ SQ,0 RS,APTPMK RM FROM PRDDTA.APPADP WHERE APTPMK<>'' AND (APVVCD IS NULL OR APVVCD<>'Y')",
     }
     def load_rmk(self, force=False):
+        """force=True 同步載入；否則過期（5 分鐘）時在背景更新，搜尋先用舊資料，不卡畫面（2026-12-14）。"""
         import time
-        if not force and self._rmk_at and time.time() - self._rmk_at < 300: return
+        if not force:
+            if (self._rmk_at and time.time() - self._rmk_at < 300) or self._rmk_busy: return
+            self._rmk_busy = True
+            def bgload():
+                try: self.load_rmk(force=True)
+                except Exception: pass              # 更新失敗就繼續用舊的備註資料
+                finally: self._rmk_busy = False
+            threading.Thread(target=bgload, daemon=True).start(); return
         def one(tb):
             rows = self.q(self.RMK_SQL[tb])
             rows.sort(key=lambda r: (r['NO'], str(r['SQ']).strip().zfill(5), str(r['RS']).strip().zfill(5)))
-            lst, idx = [], {}
+            lst, idx, bydoc = [], {}, {}
             for r in rows:
                 rm = (r['RM'] or '').strip()
                 if not rm: continue
-                k = (r['FL'], r['CP'], r['NO'], str(r['SQ']).strip())
+                sq = str(r['SQ']).strip()
+                k = (r['FL'], r['CP'], r['NO'], sq)
                 lst.append((k, rm.upper())); idx.setdefault(k, []).append(rm)
-            return tb, (lst, idx)
+                bydoc.setdefault((r['FL'], r['CP'], r['NO']), []).append((sq, rm))
+            return tb, (lst, idx, bydoc)
         data = dict(self.ex.map(one, list(self.RMK_SQL)))
         with self._rmk_lock: self._rmk = data; self._rmk_at = time.time()
 
     def _rmk_hits(self, t, w):
-        """備註含關鍵字的 (公司, 單號, 序號)；序號 0＝單頭備註（整張單）。"""
+        """備註含關鍵字的 (公司, 單號, 序號)；序號 0＝單頭備註（整張單）。
+        同一個字在同一份備註資料只掃一次（請購/採購/收驗共用 PRRMKP），結果依檔別再篩。"""
         d = RMK[t]; fls = d[7]; W = w.upper()
-        lst = self._rmk.get(d[0], ([], {}))[0]
-        return sorted({(cp, no, sq) for (fl, cp, no, sq), rm in lst if W in rm and (not fls or fl in fls)})
+        data = self._rmk.get(d[0], ([], {}, {}))
+        memo = getattr(self, '_rmk_memo', None)
+        if memo is None or memo[0] is not data: memo = self._rmk_memo = (data, {})
+        key = (d[0], W)
+        allhits = memo[1].get(key)
+        if allhits is None:
+            allhits = memo[1][key] = [(fl, cp, no, sq) for (fl, cp, no, sq), rm in data[0] if W in rm]
+            if len(memo[1]) > 200: memo[1].clear()
+        return sorted({(cp, no, sq) for fl, cp, no, sq in allhits if not fls or fl in fls})
 
     def _rmk_cond(self, t, w):
         if t not in RMK: return ''
@@ -271,20 +358,168 @@ class Live:
         return '(' + ' OR '.join(parts) + ')' if parts else ''
 
     def attach_rmk(self, t, recs):
-        """把備註放進每筆記錄的 meta['備註']（標題也附上前 24 字）。"""
+        """備註分兩層（2026-12-14）：
+        meta['大備註']＝單頭備註（備註序號 0，整張單共用）；meta['小備註']＝這一項的明細備註。
+        請款的大備註就是摘要欄，小備註是請款明細 APTPMK，整張單列出「第N項：…」。
+        標題尾端附〔大備註 …〕〔小備註 …〕各前 20 字。"""
         if t not in RMK or not recs: return recs
-        d = RMK[t]; fls = d[7] or ('',); idx = self._rmk.get(d[0], ([], {}))[1]
+        d = RMK[t]; fls = d[7] or ('',)
+        _, idx, bydoc = self._rmk.get(d[0], ([], {}, {}))
+        def uniq(xs): return list(dict.fromkeys(x for x in xs if x))
+        short = lambda v: v[:20] + ('…' if len(v) > 20 else '')
         for r in recs:
             cp = r['raw'].get('CP', ''); no = r['code']; sq = str(r['seq']).strip()
-            seen = []
-            for fl in fls:
-                for k in ((fl, cp, no, '0'),) + (((fl, cp, no, sq),) if d[3] and sq not in ('', '0') else ()):
-                    for x in idx.get(k, []):
-                        if x not in seen: seen.append(x)
-            if seen:
-                v = '；'.join(seen); r['meta']['備註'] = v
-                r['title'] += f"  〔備註 {v[:24]}{'…' if len(v) > 24 else ''}〕"
+            big, small = [], []
+            if d[3] is None:          # 請款：整張單，列出每一項的小備註
+                bysq = {}
+                for fl in fls:
+                    for s, rm in bydoc.get((fl, cp, no), []): bysq.setdefault(rm, []).append(s)
+                for rm, ss in bysq.items():
+                    ss = sorted(dict.fromkeys(ss), key=lambda x: int(x) if x.isdigit() else 0)
+                    small.append(f"第{'、'.join(ss)}項：{rm}")
+            else:
+                for fl in fls:
+                    big += idx.get((fl, cp, no, '0'), [])
+                    if sq not in ('', '0'): small += idx.get((fl, cp, no, sq), [])
+            big, small = uniq(big), uniq(small)
+            tag = ''
+            if big:
+                v = '；'.join(big); r['meta']['大備註'] = v; tag += f"  〔大備註 {short(v)}〕"
+            if small:
+                v = '；'.join(small); r['meta']['小備註'] = v; tag += f"  〔小備註 {short(v)}〕"
+            r['title'] += tag
         return recs
+
+    # ---------------- 本機文字快取
+    @staticmethod
+    def _tc_parse(src, n, maxno):
+        itn = sys.intern; rows = []
+        for r in src:
+            cp, no = r['CP'], r['NO']
+            dt = r['DT'].strip(); dti = int(dt) if dt.isdigit() else 0
+            rows.append((itn(cp), no, str(r['SQ']).strip(), dti, tuple(itn(r[f'C{i}']) if len(r[f'C{i}']) <= 12 else r[f'C{i}'] for i in range(n))))
+            if no > maxno.get(cp, ''): maxno[cp] = no
+        return rows
+
+    def _tc_load(self, t):
+        import time
+        sp = cache_spec(t); maxno = {}
+        src = self._tc_rows_recv(sp) if t == '收驗' else self.q(sp['sql'])
+        rows = self._tc_parse(src, len(sp['cols']), maxno)
+        rows.sort(key=lambda x: x[3], reverse=True)
+        with self._tc_lock: self._tc[t] = dict(sp, rows=rows, maxno=maxno, at=time.time(), delta_at=time.time())
+
+    def _tc_delta(self, t, every=10):
+        """把快取之後新開的單（單號 > 快取最大單號）補進快取。只用單號範圍查（走索引，約 0.05 秒），最多每 every 秒一次。"""
+        import time
+        tc = self._tc.get(t)
+        if not tc or not tc['maxno'] or time.time() - tc.get('delta_at', 0) < every: return
+        tc['delta_at'] = time.time()
+        newer = ' OR '.join(f"({tc['cp']}={lit(cp)} AND {tc['no']}>{lit(mx)})" for cp, mx in tc['maxno'].items())
+        maxno = dict(tc['maxno'])
+        new = self._tc_parse(self.q(tc['sql'] + f" AND ({newer})"), len(tc['cols']), maxno)
+        if new:
+            rows = sorted(new + tc['rows'], key=lambda x: x[3], reverse=True)
+            with self._tc_lock: self._tc[t] = dict(tc, rows=rows, maxno=maxno)
+
+    def _tc_rows_recv(self, sp):
+        """收驗：明細＋單頭＋採購明細三表 JOIN 整檔撈會超過 2 分鐘，改成三個檔分開撈、在本機對起來（各 1～2 秒）。"""
+        cols = sp['cols']
+        dc = [c for c in cols if c.startswith('D.')]; hc = [c for c in cols if c.startswith('H.')]; pc = [c for c in cols if c.startswith('P.')]
+        sel = lambda cs: ''.join(f",{c} X{i}" for i, c in enumerate(cs))
+        sqls = [f"SELECT D.PRCPCD CP,D.PRITNO NO,D.PRITSQ SQ,D.PRPONO K1,D.PRPOSQ K2{sel(dc)} FROM PRDDTA.PRRIDP D WHERE " + NOTVOID.format(a='D', c='PRVVCD'),
+                f"SELECT H.PRCPCD CP,H.PRITNO NO,H.PRITDT DT{sel(hc)} FROM PRDDTA.PRRIHP H",
+                f"SELECT P.PRCPCD CP,P.PRPONO K1,P.PRPOSQ K2{sel(pc)} FROM PRDDTA.PRPODP P"]
+        r1, r2, r3 = self.ex.map(self.q, sqls)
+        hd = {(r['CP'], r['NO']): r for r in r2}
+        pd = {(r['CP'], r['K1'], r['K2'].strip()): r for r in r3}
+        out = []
+        for r in r1:
+            h = hd.get((r['CP'], r['NO']), {}); p = pd.get((r['CP'], r['K1'], r['K2'].strip()), {})
+            x = {'CP': r['CP'], 'NO': r['NO'], 'SQ': r['SQ'], 'DT': h.get('DT', '')}
+            for i, c in enumerate(cols):
+                src, lst = (r, dc) if c.startswith('D.') else (h, hc) if c.startswith('H.') else (p, pc)
+                x[f'C{i}'] = src.get(f'X{lst.index(c)}', '') if src else ''
+            out.append(x)
+        return out
+
+    def _tc_loop(self):
+        while not self._stop.is_set():
+            for t in CACHE_TYPES:
+                if self._stop.is_set(): return
+                try: self._tc_load(t)
+                except Exception: pass          # 這次載入失敗：保留舊快取（或維持走 SQL），下輪再試
+            self._stop.wait(CACHE_TTL)
+
+    def cache_ready(self):
+        return [t for t in CACHE_TYPES if t in self._tc]
+
+    def _matcher(self, t, w, cols):
+        """回傳 f(row)->bool，邏輯與 _kw_cond 產生的 SQL 相同，只是在本機比對。"""
+        d = T[t]; code = is_code(w); W = w.upper()
+        ix = {c: i for i, c in enumerate(cols)}
+        like_i = [ix[c] for c in d.get('like', [])]
+        pref_i = [ix[c] for c in d.get('pref', [])] if code else []
+        code_sets = []
+        for kind, col in d.get('codes', []):
+            if kind == 'item' and code and col.startswith('D.IMTHPD'): continue
+            st = set(getattr(self.m, kind + '_codes')(w))
+            if st: code_sets.append((ix[col], st))
+        ex_keys = set()
+        if code:
+            pre = "'" + W.replace("'", "''").replace('!', '!!').replace('%', '!%').replace('_', '!_') + "%'"
+            for col, sub in d.get('exists', []):
+                ex_keys |= {r['K'] for r in self.q(sub.format(v=pre + ESC) + ' FETCH FIRST 1000 ROWS ONLY')}
+        docs, lines = set(), set()
+        if t in RMK:
+            csq = RMK[t][8][2]
+            for cp, no, sq in self._rmk_hits(t, w):
+                if not csq or str(sq).strip() in ('0', ''): docs.add((cp, no))
+                else: lines.add((cp, no, str(sq).strip()))
+        txt_i = like_i + pref_i
+        def f(r):
+            cp, no, sq, dt, v = r
+            if code:
+                for i in txt_i:
+                    if v[i].startswith(W): return True
+            else:
+                for i in like_i:
+                    if w in v[i]: return True
+            for i, st in code_sets:
+                if v[i] in st: return True
+            if ex_keys and no in ex_keys: return True
+            if docs and (cp, no) in docs: return True
+            if lines and (cp, no, sq) in lines: return True
+            return False
+        return f
+
+    def _search_cached(self, t, words, excl, d1, d2, lim):
+        try: self._tc_delta(t)
+        except Exception: pass                  # 補新單失敗不影響（背景整批重載時會補上）
+        tc = self._tc[t]; cols = tc['cols']
+        ms = [self._matcher(t, w, cols) for w in words]
+        xs = [self._matcher(t, w, cols) for w in excl]
+        lo = int(d1) if d1 else None; hi = int(d2) if d2 else None
+        hits = []
+        for r in tc['rows']:                   # 已依日期新→舊排好
+            if lo is not None and r[3] < lo: continue
+            if hi is not None and r[3] > hi: continue
+            if all(m(r) for m in ms) and not any(x(r) for x in xs): hits.append(r)
+        take = hits[:lim] if lim else hits
+        # 只用單號撈完整資料（走索引）
+        want = {(r[0], r[1], r[2]) for r in take}; order = {(r[0], r[1], r[2]): i for i, r in enumerate(take)}
+        bycp = {}
+        for r in take: bycp.setdefault(r[0], []).append(r[1])
+        jobs = [[f"{tc['cp']}={lit(cp)}", inlist(tc['no'], part)] for cp, nos in bycp.items() for part in chunks(sorted(set(nos)), 300)]
+        futs = [self.ex2.submit(self.fetch, t, j, 0, None, False) for j in jobs]
+        got = {}
+        for f in futs:
+            for x in f.result():
+                k = (x['raw'].get('CP', ''), x['code'], str(x['seq']).strip())
+                if k in want: got[k] = x
+        recs = sorted(got.values(), key=lambda x: order[(x['raw'].get('CP', ''), x['code'], str(x['seq']).strip())])
+        if lim: recs = recs[:lim]
+        return self.attach_rmk(t, recs)
 
     def where(self, t, words, excl, d1, d2):
         """回傳條件 list；若某個關鍵字在此類別不可能符合，回傳 None（直接跳過，不查 ERP）。"""
@@ -310,17 +545,23 @@ class Live:
         types = ALL_TYPES if ntype == '全部' else [ntype]
         self.load_rmk()
         lim = limit + 1 if limit else 0
+        errors = {}
         def one(t):
-            if t in T:
-                if not words and not (d1 or d2): return t, []
-                c = self.where(t, words, ex, d1, d2)
-                return t, ([] if c is None else self.fetch(t, c, lim))
-            return t, self.master_search(t, words, ex)
+            try:
+                if t in T:
+                    if not words and not (d1 or d2): return t, []
+                    if t in self._tc: return t, self._search_cached(t, words, ex, d1, d2, lim)
+                    c = self.where(t, words, ex, d1, d2)
+                    return t, ([] if c is None else self.fetch(t, c, lim))
+                return t, self.master_search(t, words, ex)
+            except Exception as e:            # 某一類查失敗不影響其他類（2026-12-14）
+                errors[t] = str(e)[:200]; return t, []
         out, more = [], {}
         for t, rows in self.ex.map(one, types):
             if lim and len(rows) > limit: more[t] = True; rows = rows[:limit]
             out += rows
         out.sort(key=lambda r: r['dt'] or '', reverse=True)
+        self.last_errors = errors
         return out, more
 
     def master_search(self, t, words, ex):
@@ -574,10 +815,10 @@ class Live:
         return me, rels
 
 # ------------------------------------------------------------------ 匯出：請購→採購→進貨(收驗)→請款 一組一列（2026-12-11）
-CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購備註',
-              '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購備註',
-              '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨備註',
-              '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款備註',
+CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購大備註', '請購小備註',
+              '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購大備註', '採購小備註',
+              '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨小備註',
+              '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
               '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果']
 
 def _chain_rows(L, recs):
@@ -768,14 +1009,15 @@ def _row(kind, reqs, po, pokey, rc, rp, hits):
         '請購單號': one(reqs, nosq), '請購日期': one(reqs, lambda x: x['dt']), '請購人': one(reqs, lambda x: x['meta'].get('請購人', '')),
         '請購部門': one(reqs, lambda x: x['meta'].get('部門', '')),
         '品名': g(item_src, '品名'), '規格': g(item_src, '規格'), '請購數量': one(reqs, lambda x: x['meta'].get('數量', '')),
-        '請購備註': one(reqs, lambda x: x['meta'].get('備註', '')),
+        '請購大備註': one(reqs, lambda x: x['meta'].get('大備註', '')),
+        '請購小備註': one(reqs, lambda x: x['meta'].get('小備註', '')),
         '採購單號': po_no, '採購日期': po['dt'] if po else '', '廠商': g(po, '廠商'),
-        '採購數量': g(po, '採購數量') or g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購備註': g(po, '備註'),
+        '採購數量': g(po, '採購數量') or g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購大備註': g(po, '大備註'), '採購小備註': g(po, '小備註'),
         '進貨/收驗單號': nosq(rc) if rc else '', '進貨日期': rc['dt'] if rc else '',
         '進貨數量': (g(rc, '驗收數量') or g(rc, '數量')) if rc else '', '發票': g(rc, '發票'),
-        '進貨備註': (g(rc, '備註') or (g(rc, '異動') if rc and rc['ntype'] == '庫存異動' else '')) if rc else '',
+        '進貨小備註': (g(rc, '小備註') or g(rc, '大備註') or (g(rc, '異動') if rc and rc['ntype'] == '庫存異動' else '')) if rc else '',
         '請款單號': rp['code'] if rp else '', '請款日期': rp['dt'] if rp else '', '請款金額': g(rp, '金額'),
-        '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款備註': g(rp, '備註'),
+        '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款小備註': g(rp, '小備註'),
         '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', '_rp': rp,
         '符合的搜尋結果': '、'.join(sorted(hits or [])),
     }
@@ -803,7 +1045,7 @@ def export_xlsx(path, L, recs):
         if key != last: shade = not shade; last = key
         if shade:
             for i in range(1, len(CHAIN_COLS) + 1): ws.cell(ws.max_row, i).fill = band
-    widths = {'品名': 28, '規格': 22, '廠商': 22, '請購備註': 30, '採購備註': 30, '進貨備註': 30, '請款摘要': 30, '請款備註': 30, '符合的搜尋結果': 30}
+    widths = {'品名': 28, '規格': 22, '廠商': 22, '請購大備註': 30, '請購小備註': 30, '採購大備註': 30, '採購小備註': 30, '進貨小備註': 30, '請款摘要': 30, '請款小備註': 30, '符合的搜尋結果': 30}
     for i, c in enumerate(CHAIN_COLS, 1): ws.column_dimensions[get_column_letter(i)].width = widths.get(c, 14)
     ws.freeze_panes = 'B2'; ws.auto_filter.ref = ws.dimensions
     # 明細頁
@@ -827,7 +1069,7 @@ def main(argv):
     while i < len(argv):
         if argv[i] in ('--type', '--limit', '--id', '--exclude', '--from', '--to', '--xlsx'): a[argv[i]] = argv[i + 1]; i += 2
         else: q.append(argv[i]); i += 1
-    L = Live(workers=4, on_status=lambda s: print(s, file=sys.stderr))
+    L = Live(workers=4, on_status=lambda s: print(s, file=sys.stderr), cache=False)   # 命令列只查一次，不載入背景快取
     try:
         if '--id' in a:
             me, rels = L.detail(a['--id'])
@@ -847,6 +1089,7 @@ def main(argv):
             print(f"已匯出：請採進請款 {nc} 組、搜尋結果 {nr} 筆 → {a['--xlsx']}"); return
         rows, more = L.search(text, a['--type'], a.get('--exclude', ''), a.get('--from', ''), a.get('--to', ''), lim)
         print(f"關鍵字「{text}」{'/' + a['--type'] if a['--type'] != '全部' else ''} 共 {len(rows)} 筆" + (f"（{','.join(more)} 超過 {lim} 筆，只列最新）" if more else '') + "（即時 ERP）")
+        if L.last_errors: print('  ※ 這些類別查詢失敗已略過：' + '；'.join(f"{k}: {v}" for k, v in L.last_errors.items()))
         for r in rows:
             print(f"  [{r['ntype']}] {r['dt'] or '':<10} {r['title']}")
             print(f"        id={r['id']}")

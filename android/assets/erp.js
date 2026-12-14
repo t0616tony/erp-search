@@ -208,19 +208,34 @@ class Live {
     for (const r of recs) { const cp = r.raw.CP || ''; if (!by.has(cp)) by.set(cp, new Set()); by.get(cp).add(r.code); }
     const idx = new Map(), jobs = [];
     for (const [cp, nos] of by) for (const part of chunks([...nos].sort()))
-      jobs.push(this.q(`SELECT ${cfl || "''"} FL,${cno} NO,${csq || '0'} SQ,${crm} RM FROM ${tb} WHERE ${rmkBase(tb)} AND ${flt} AND ${ccp}=${lit(cp)} AND ${inlist(cno, part)} ORDER BY ${cno},` + (csq ? `${csq},` : '') + cseq)
+      jobs.push(this.q(`SELECT ${cfl || "''"} FL,${cno} NO,${csq || cseq} SQ,${crm} RM FROM ${tb} WHERE ${rmkBase(tb)} AND ${flt} AND ${ccp}=${lit(cp)} AND ${inlist(cno, part)} ORDER BY ${cno},` + (csq ? `${csq},` : '') + cseq)
         .then(rows => { for (const x of rows) { const k = K(x.FL, cp, x.NO, sqs(x.SQ)), rm = (x.RM || '').trim(); if (!rm) continue; if (!idx.has(k)) idx.set(k, []); idx.get(k).push(rm); } }));
     await Promise.all(jobs);
+    // 備註分兩層（同 erp_live.py attach_rmk，2026-12-14）：大備註＝單頭（序號 0）、小備註＝這一項；
+    // 請款：大備註就是摘要欄，小備註是請款明細 APTPMK，整張單列「第N項：…」（相同內容合併）。
+    const uniq = xs => [...new Set(xs.filter(Boolean))], short = v => v.slice(0, 20) + (v.length > 20 ? '…' : '');
     for (const r of recs) {
-      const cp = r.raw.CP || '', no = r.code, sq = String(r.seq ?? '').trim(), seen = [];
-      for (const fl of fls) {
-        const ks = [K(fl, cp, no, '0')].concat(csq && sq !== '' && sq !== '0' ? [K(fl, cp, no, sq)] : []);
-        for (const k of ks) for (const x of idx.get(k) || []) if (!seen.includes(x)) seen.push(x);
+      const cp = r.raw.CP || '', no = r.code, sq = String(r.seq ?? '').trim();
+      let big = [], small = [];
+      if (!csq) {
+        const bysq = new Map();
+        for (const fl of fls) for (const [k, rms] of idx) {
+          const [kfl, kcp, kno, ksq] = k.split('\u0001');
+          if (kfl !== fl || kcp !== cp || kno !== no) continue;
+          for (const rm of rms) { if (!bysq.has(rm)) bysq.set(rm, []); bysq.get(rm).push(ksq); }
+        }
+        for (const [rm, ss] of bysq) small.push(`第${[...new Set(ss)].sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0)).join('、')}項：${rm}`);
+      } else {
+        for (const fl of fls) {
+          big = big.concat(idx.get(K(fl, cp, no, '0')) || []);
+          if (sq !== '' && sq !== '0') small = small.concat(idx.get(K(fl, cp, no, sq)) || []);
+        }
       }
-      if (seen.length) {
-        const v = seen.join('；'); r.meta['備註'] = v;
-        r.title += `  〔備註 ${v.slice(0, 24)}${v.length > 24 ? '…' : ''}〕`;
-      }
+      big = uniq(big); small = uniq(small);
+      let tag = '';
+      if (big.length) { const v = big.join('；'); r.meta['大備註'] = v; tag += `  〔大備註 ${short(v)}〕`; }
+      if (small.length) { const v = small.join('；'); r.meta['小備註'] = v; tag += `  〔小備註 ${short(v)}〕`; }
+      r.title += tag;
     }
     return recs;
   }
@@ -497,10 +512,10 @@ class Live {
 }
 
 // ------------------------------------------------------------------ 匯出：請購→採購→進貨(收驗)→請款→付款 一組一列（同 erp_live.py 的 _chain_rows）
-const CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購備註',
-  '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購備註',
-  '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨備註',
-  '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款備註',
+const CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購大備註', '請購小備註',
+  '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購大備註', '採購小備註',
+  '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨小備註',
+  '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
   '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果'];
 
 async function chainRows(L, recs) {
@@ -676,14 +691,14 @@ function chainRow(kind, reqs, po, pokey, rc, rp, hits) {
     '請購單號': one(reqs, nosq), '請購日期': one(reqs, x => x.dt), '請購人': one(reqs, x => x.meta['請購人'] || ''),
     '請購部門': one(reqs, x => x.meta['部門'] || ''),
     '品名': g(itemSrc, '品名'), '規格': g(itemSrc, '規格'), '請購數量': one(reqs, x => x.meta['數量'] || ''),
-    '請購備註': one(reqs, x => x.meta['備註'] || ''),
+    '請購大備註': one(reqs, x => x.meta['大備註'] || ''), '請購小備註': one(reqs, x => x.meta['小備註'] || ''),
     '採購單號': po ? nosq(po) : (pokey ? `${pokey[1]}-${pokey[2]}` : ''), '採購日期': po ? po.dt : '', '廠商': g(po, '廠商'),
-    '採購數量': g(po, '採購數量') || g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購備註': g(po, '備註'),
+    '採購數量': g(po, '採購數量') || g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購大備註': g(po, '大備註'), '採購小備註': g(po, '小備註'),
     '進貨/收驗單號': rc ? nosq(rc) : '', '進貨日期': rc ? rc.dt : '',
     '進貨數量': rc ? (g(rc, '驗收數量') || g(rc, '數量')) : '', '發票': g(rc, '發票'),
-    '進貨備註': rc ? (g(rc, '備註') || (rc.ntype === '庫存異動' ? g(rc, '異動') : '')) : '',
+    '進貨小備註': rc ? (g(rc, '小備註') || g(rc, '大備註') || (rc.ntype === '庫存異動' ? g(rc, '異動') : '')) : '',
     '請款單號': rp ? rp.code : '', '請款日期': rp ? rp.dt : '', '請款金額': g(rp, '金額'),
-    '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款備註': g(rp, '備註'),
+    '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款小備註': g(rp, '小備註'),
     '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', _rp: rp,
     '符合的搜尋結果': [...(hits || [])].sort().join('、'),
   };

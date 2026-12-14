@@ -217,7 +217,7 @@ $('csv').onclick = async () => {
   try {
     const { rows } = await live.search(text, ty, ex, d1, d2, 0);
     const chains = await live.chainRows(rows), C = ErpLive.CHAIN_COLS;
-    const wide = { '品名': 28, '規格': 22, '廠商': 22, '請購備註': 30, '採購備註': 30, '進貨備註': 30, '請款摘要': 30, '請款備註': 30, '符合的搜尋結果': 30 };
+    const wide = { '品名': 28, '規格': 22, '廠商': 22, '請購大備註': 30, '請購小備註': 30, '採購大備註': 30, '採購小備註': 30, '進貨小備註': 30, '請款摘要': 30, '請款小備註': 30, '符合的搜尋結果': 30 };
     let last = null, shade = false; const sh = chains.map(r => { const k = r['採購單號'] || r['請購單號'] || r['請款單號']; if (k !== last) { shade = !shade; last = k; } return shade; });
     const keys = []; for (const r of rows) for (const k in r.meta) if (!keys.includes(k)) keys.push(k);
     const book = { sheets: [

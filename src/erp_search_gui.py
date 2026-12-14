@@ -194,6 +194,8 @@ class App:
             it = self.tree.insert('', 'end', values=(r['ntype'], r['dt'] or '', r['title'])); self.rows[it] = r
         msg = f'找到 {len(rows)} 筆（{secs:.1f} 秒，即時 ERP）'
         if more: msg += f"；{'、'.join(more)} 超過上限，只列最新（可加條件或調高上限／匯出）"
+        err = getattr(self.live, 'last_errors', {}) or {}
+        if err: msg += f"；{'、'.join(err)} 這次查詢失敗已略過，其他類別結果正常（可再按一次搜尋）"
         self.say(msg)
 
     def clear(self):
@@ -258,7 +260,7 @@ def main():
     if '--selftest' in sys.argv:
         if getattr(sys, 'frozen', False):
             sys.stdout = open(os.path.join(os.environ.get('TEMP', '.'), 'erp_selftest.txt'), 'w', encoding='utf-8')
-        L = Live(workers=1); rows, _ = L.search('GP2026', '採購', limit=3); L.close()
+        L = Live(workers=1, cache=False); rows, _ = L.search('GP2026', '採購', limit=3); L.close()
         print('selftest ok, rows=', len(rows)); sys.stdout.flush(); return
     root = tk.Tk(); App(root); root.mainloop()
 

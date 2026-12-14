@@ -46,7 +46,7 @@ class Session:
     def connect(self, cred=None):
         self.connecting, self.error, self.needcred = True, '', False
         try:
-            self.live = Live(workers=2 if SERVER else 4, on_status=lambda s: setattr(self, 'status', s), cred=cred)
+            self.live = Live(workers=2 if SERVER else 4, on_status=lambda s: setattr(self, 'status', s), cred=cred, cache=not SERVER)   # 共用主機每人一份快取太吃記憶體，只在單機模式用快取
             self.status = '已連線 ERP（即時資料）'
             return True
         except NeedCred:
@@ -144,7 +144,7 @@ class H(BaseHTTPRequestHandler):
                 q, ty, ex, d1, d2, lim = args_of(qs)
                 if not q and not (d1 or d2): return self._send(400, {'error': '請輸入關鍵字或日期區間'})
                 t0 = time.time(); rows, more = L.search(q, ty, ex, d1, d2, lim)
-                return self._send(200, {'rows': [slim(r) for r in rows], 'more': list(more), 'secs': round(time.time() - t0, 1)})
+                return self._send(200, {'rows': [slim(r) for r in rows], 'more': list(more), 'errors': list(getattr(L, 'last_errors', {}) or {}), 'secs': round(time.time() - t0, 1)})
             if u.path == '/api/detail':
                 t0 = time.time(); me, rels = L.detail((qs.get('id') or [''])[0])
                 if not me: return self._send(200, {'me': None, 'rels': []})
@@ -323,7 +323,7 @@ $('#out').onclick=async()=>{await fetch('/api/logout',{method:'POST'}).catch(()=
 async function search(){if(!ready)return;const my=++seq;say('查詢 ERP 中…');
  try{const j=await api('/api/search?'+params());if(my!==seq)return;
   $('#rows').innerHTML=j.rows.map(r=>`<tr class="r" data-id="${esc(r.id)}"><td class="t"><span class="tag">${esc(r.ntype)}</span></td><td class="dt">${esc(r.dt)}</td><td>${esc(r.title)}</td></tr>`).join('');
-  let m=`找到 ${j.rows.length} 筆（${j.secs} 秒，即時 ERP）`;if(j.more.length)m+=`；${j.more.join('、')} 超過上限，只列最新（可加條件或調高上限／匯出）`;say(m)}
+  let m=`找到 ${j.rows.length} 筆（${j.secs} 秒，即時 ERP）`;if(j.more.length)m+=`；${j.more.join('、')} 超過上限，只列最新（可加條件或調高上限／匯出）`;if(j.errors&&j.errors.length)m+=`；${j.errors.join('、')} 這次查詢失敗已略過，其他類別結果正常（可再搜尋一次）`;say(m)}
  catch(e){if(my===seq)say(e.message)}}
 async function show(id,push=true){if(!id)return;const my=++seq;
  if(push&&$('#me').dataset.id)hist.push($('#me').dataset.id);$('#back').hidden=!hist.length;

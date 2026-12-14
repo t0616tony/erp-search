@@ -17,7 +17,12 @@ public class ErpServer {
         sys.setGuiAvailable(false);
         sys.setServicePort(com.ibm.as400.access.AS400.SIGNON, 8476);
         sys.setServicePort(com.ibm.as400.access.AS400.DATABASE, 8471);
-        conn = new com.ibm.as400.access.AS400JDBCDriver().connect(sys);
+        // 2026-12-14 穩定性：socket 逾時 120 秒（連線卡住不會永遠等）、block size 512KB（大量資料少來回）
+        java.util.Properties p = new java.util.Properties();
+        p.setProperty("socket timeout", "120000");
+        p.setProperty("block size", "512");
+        p.setProperty("prefetch", "true");
+        conn = new com.ibm.as400.access.AS400JDBCDriver().connect(sys, p, null);
         conn.setReadOnly(true);
         return conn;
     }
@@ -43,30 +48,35 @@ public class ErpServer {
             }
             long t0 = System.currentTimeMillis();
             for (int attempt = 0; attempt < 2; attempt++) {
+                StringBuilder buf = new StringBuilder();   // 2026-12-14：整批成功才輸出，避免重連重試時重複輸出欄名列
                 try (Statement st = conn().createStatement()) {
                     if (max > 0) st.setMaxRows(max);
-                    st.setFetchSize(500);
+                    st.setFetchSize(1000);
+                    st.setQueryTimeout(90);   // 單一查詢最多 90 秒
                     try (ResultSet rs = st.executeQuery(sql)) {
                         ResultSetMetaData m = rs.getMetaData();
                         int n = m.getColumnCount();
                         StringBuilder h = new StringBuilder();
                         for (int i = 1; i <= n; i++) { if (i > 1) h.append('\t'); h.append(m.getColumnLabel(i)); }
-                        out.println(h);
+                        buf.append(h).append('\n');
                         int rows = 0;
                         while (rs.next()) {
                             StringBuilder b = new StringBuilder();
                             for (int i = 1; i <= n; i++) { if (i > 1) b.append('\t'); b.append(clean(rs.getString(i))); }
-                            out.println(b); rows++;
+                            buf.append(b).append('\n'); rows++;
                         }
+                        out.print(buf);
                         out.println("\u001eEND\t" + rows + "\t" + (System.currentTimeMillis() - t0));
                     }
                     break;
                 } catch (SQLException e) {
-                    boolean lost = "08003".equals(e.getSQLState()) || "08S01".equals(e.getSQLState()) || (conn != null && conn.isClosed());
+                    String stt = e.getSQLState() == null ? "" : e.getSQLState();
+                    boolean lost = stt.startsWith("08") || (conn != null && conn.isClosed());
                     if (lost && attempt == 0) { try { conn.close(); } catch (Exception ig) {} conn = null; continue; }  // 斷線重連一次
                     out.println("\u001eERR\t" + clean(e.getMessage()));
                     break;
                 } catch (Exception e) {
+                    if (attempt == 0) { try { if (conn != null) conn.close(); } catch (Exception ig) {} conn = null; continue; }  // 重新登入一次
                     out.println("\u001eERR\t" + clean(String.valueOf(e)));
                     break;
                 }
