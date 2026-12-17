@@ -7,11 +7,11 @@
 #  - 庫存異動 IMITHP 52 萬筆，%LIKE% 全表掃描要 10 秒以上，所以只對單號/採購單/料號做「前綴」比對，
 #    中文（品名/部門/倉庫/異動別）先在本機主檔快取換成代號再用 IN 查（走索引，0.1～1 秒）。
 #  - 名稱解析（廠商/員工/部門/倉庫/異動別/品名）用啟動時載入的主檔快取，不再 JOIN。
-#  - 開 N 條連線（ErpServer 常駐）平行查各類別。
+#  - 開 N 條連線（ErpServer 常駐，2026-12-17 起 N 條共用一個 JVM）平行查各類別。
 import os, re, sys, json, io, threading, queue
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from erp_client import Erp, ErpError, lit, like
+from erp_client import Erp, ErpError, open_erps, lit, like
 
 ESC = " ESCAPE '!'"
 NOTVOID = "({a}.{c} IS NULL OR {a}.{c}<>'Y')"
@@ -198,12 +198,12 @@ ALL_TYPES = DOC_TYPES + ['廠商', '品項', '倉庫', '人員', '部門']
 
 NET_ERR = ('timed out', 'timeout', 'establish the connection', 'connection refused', 'connection reset', 'unknownhost', 'no route', 'network')
 
-def _new_erp(tries=3, cred=None):
-    """開一條 ERP 連線；AS/400 偶爾連線逾時，最多重試 tries 次（2026-12-14）。
+def _retry(fn, tries=3):
+    """開 ERP 連線；AS/400 偶爾連線逾時，最多重試 tries 次（2026-12-14）。
     只重試網路類錯誤；帳密錯誤、密碼過期、帳號停用等**不重試**（重試會讓 ERP 帳號被鎖）。"""
     import time
     for i in range(tries):
-        try: return Erp(cred) if cred else Erp()
+        try: return fn()
         except Exception as e:
             if i == tries - 1 or not any(k in str(e).lower() for k in NET_ERR): raise
             time.sleep(1 + 2 * i)
@@ -214,14 +214,9 @@ class Live:
         say = on_status or (lambda s: None)
         say('連線 ERP 中…')
         self._cred = cred
-        first = _new_erp(cred=cred)  # 先登入一條：帳密錯時只失敗一次，避免多條同時登入導致帳號被鎖
-        erps, errs = [first], []
-        if workers > 1:
-            with ThreadPoolExecutor(workers - 1) as ex:
-                futs = [ex.submit(_new_erp, 3, cred) for _ in range(workers - 1)]
-            for f in futs:
-                try: erps.append(f.result())
-                except Exception as e: errs.append(e)   # 其他條連不上：用已連上的照常運作
+        # 2026-12-17：workers 條連線共用一個 Java 服務。服務先登入一條（帳密錯時只失敗一次，避免帳號被鎖），
+        # 其餘在背景登入；某條連不上時，查詢時會再自動連。
+        erps = _retry(lambda: open_erps(max(workers, 1), cred))
         self.pool = queue.Queue()
         for e in erps: self.pool.put(e)
         self.erps = erps
@@ -247,12 +242,7 @@ class Live:
             try: return fn(e)
             except ErpError:
                 if e.p.poll() is None: raise          # 服務還活著＝SQL 本身的錯誤，不重試
-                try: e.close()
-                except Exception: pass
-                e2 = _new_erp(cred=getattr(self, '_cred', None))
-                with self._erps_lock:
-                    self.erps = [x for x in self.erps if x is not e] + [e2]
-                e = e2
+                _retry(e.revive)                      # 共用的服務重開一次（各條連線一起恢復）
                 return fn(e)
         finally: self.pool.put(e)
 
