@@ -47,8 +47,10 @@ public class ErpServer {
                 out.println("\u001eERR\tREFUSED: 只允許單一 SELECT"); out.flush(); continue;
             }
             long t0 = System.currentTimeMillis();
+            // 2026-12-17：改成邊讀邊輸出（不整批暫存），大量資料不會撐爆記憶體，JVM 可用小 heap。
+            // 只有在還沒輸出任何東西前出錯才重連重試，所以不會重複輸出欄名列；輸出途中出錯就回 ERR（呼叫端會丟例外）。
             for (int attempt = 0; attempt < 2; attempt++) {
-                StringBuilder buf = new StringBuilder();   // 2026-12-14：整批成功才輸出，避免重連重試時重複輸出欄名列
+                boolean started = false;
                 try (Statement st = conn().createStatement()) {
                     if (max > 0) st.setMaxRows(max);
                     st.setFetchSize(1000);
@@ -56,27 +58,28 @@ public class ErpServer {
                     try (ResultSet rs = st.executeQuery(sql)) {
                         ResultSetMetaData m = rs.getMetaData();
                         int n = m.getColumnCount();
-                        StringBuilder h = new StringBuilder();
-                        for (int i = 1; i <= n; i++) { if (i > 1) h.append('\t'); h.append(m.getColumnLabel(i)); }
-                        buf.append(h).append('\n');
+                        StringBuilder b = new StringBuilder();
+                        for (int i = 1; i <= n; i++) { if (i > 1) b.append('\t'); b.append(m.getColumnLabel(i)); }
                         int rows = 0;
                         while (rs.next()) {
-                            StringBuilder b = new StringBuilder();
-                            for (int i = 1; i <= n; i++) { if (i > 1) b.append('\t'); b.append(clean(rs.getString(i))); }
-                            buf.append(b).append('\n'); rows++;
+                            if (!started) { out.print(b); out.print('\n'); b.setLength(0); started = true; }
+                            for (int i = 1; i <= n; i++) { if (i > 1) out.print('\t'); out.print(clean(rs.getString(i))); }
+                            out.print('\n'); rows++;
                         }
-                        out.print(buf);
+                        if (!started) { out.print(b); out.print('\n'); }
                         out.println("\u001eEND\t" + rows + "\t" + (System.currentTimeMillis() - t0));
                     }
                     break;
                 } catch (SQLException e) {
                     String stt = e.getSQLState() == null ? "" : e.getSQLState();
                     boolean lost = stt.startsWith("08") || (conn != null && conn.isClosed());
-                    if (lost && attempt == 0) { try { conn.close(); } catch (Exception ig) {} conn = null; continue; }  // 斷線重連一次
+                    if (lost && attempt == 0 && !started) { try { conn.close(); } catch (Exception ig) {} conn = null; continue; }  // 斷線重連一次
+                    if (started) out.print('\n');
                     out.println("\u001eERR\t" + clean(e.getMessage()));
                     break;
                 } catch (Exception e) {
-                    if (attempt == 0) { try { if (conn != null) conn.close(); } catch (Exception ig) {} conn = null; continue; }  // 重新登入一次
+                    if (attempt == 0 && !started) { try { if (conn != null) conn.close(); } catch (Exception ig) {} conn = null; continue; }  // 重新登入一次
+                    if (started) out.print('\n');
                     out.println("\u001eERR\t" + clean(String.valueOf(e)));
                     break;
                 }

@@ -15,6 +15,9 @@ RUNTIME = os.path.join(APP, 'runtime')
 ENTROPY = b'ARTS-ERP-AutoLogin-v1'
 USER_CRED = os.path.join(os.environ.get('APPDATA', APP), 'ERP搜尋', 'cred.dat')
 MACHINE_CRED = r'C:\ProgramData\ARTS_AutoLogin\cred.dat'
+# 2026-12-17 JVM 省記憶體：每個查詢服務約 150 MB → 80 MB（ErpServer 已改邊讀邊輸出，小 heap 也能查 30 萬列）
+JVM_FLAGS = ['-Xmx128m', '-Xss512k', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1',
+             '-XX:ReservedCodeCacheSize=16m', '-XX:MaxMetaspaceSize=48m']
 
 class _Blob(ctypes.Structure):
     _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_char))]
@@ -66,7 +69,7 @@ class Erp:
         java = os.path.join(RUNTIME, 'jre', 'bin', 'java.exe')
         if not os.path.exists(java): raise ErpError(f'找不到 {java}，程式資料夾不完整，請重新解壓縮')
         cp = os.path.join(RUNTIME, 'jt400.jar') + ';' + RUNTIME
-        self.p = subprocess.Popen([java, '-Dfile.encoding=UTF-8', '-cp', cp, 'ErpServer'],
+        self.p = subprocess.Popen([java, *JVM_FLAGS, '-Dfile.encoding=UTF-8', '-cp', cp, 'ErpServer'],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
                                   creationflags=0x08000000)  # CREATE_NO_WINDOW
         env = None; pw = None
