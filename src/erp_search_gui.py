@@ -54,7 +54,8 @@ class App:
         cols = ('類別', '日期', '標題')
         self.tree = ttk.Treeview(left, columns=cols, show='headings', height=20)
         for c, w in zip(cols, (70, 90, 600)):
-            self.tree.heading(c, text=c); self.tree.column(c, width=w, anchor='w')
+            self.tree.heading(c, text=c, command=lambda c=c: self.sort_by(c)); self.tree.column(c, width=w, anchor='w')
+        self.sort_col, self.sort_rev = None, False
         self.tree.column('類別', anchor='center')
         sb = ttk.Scrollbar(left, orient='vertical', command=self.tree.yview); self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side='left', fill='both', expand=True); sb.pack(side='right', fill='y')
@@ -192,11 +193,26 @@ class App:
         self.tree.delete(*self.tree.get_children()); self.rows.clear()
         for r in rows:
             it = self.tree.insert('', 'end', values=(r['ntype'], r['dt'] or '', r['title'])); self.rows[it] = r
+        if self.sort_col: self.sort_by(self.sort_col, toggle=False)
         msg = f'找到 {len(rows)} 筆（{secs:.1f} 秒，即時 ERP）'
         if more: msg += f"；{'、'.join(more)} 超過上限，只列最新（可加條件或調高上限／匯出）"
         err = getattr(self.live, 'last_errors', {}) or {}
         if err: msg += f"；{'、'.join(err)} 這次查詢失敗已略過，其他類別結果正常（可再按一次搜尋）"
         self.say(msg)
+
+    def sort_by(self, col, toggle=True):
+        """點欄標題排序，再點一次反向（2026-12-21）。空值一律排最後。"""
+        if toggle:
+            self.sort_rev = (not self.sort_rev) if self.sort_col == col else False
+            self.sort_col = col
+        i = ('類別', '日期', '標題').index(col)
+        items = [(self.tree.set(k, col), k) for k in self.tree.get_children('')]
+        full = [x for x in items if x[0]]; empty = [x for x in items if not x[0]]
+        full.sort(key=lambda x: x[0], reverse=self.sort_rev)
+        for n, (_, k) in enumerate(full + empty): self.tree.move(k, '', n)
+        for c in ('類別', '日期', '標題'):
+            self.tree.heading(c, text=c + (('  ▼' if self.sort_rev else '  ▲') if c == self.sort_col else ''))
+
 
     def clear(self):
         for w in (self.q, self.d1, self.d2, self.ex): w.delete(0, 'end')
