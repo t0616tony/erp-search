@@ -738,6 +738,8 @@ class Live:
 
         if t == '請購':
             po_job('→', '轉採購', r['PO'], r['POSQ'])
+            if (r['PO'] or '').startswith('GP'):   # 2026-12-23 請購直接看驗收（請款在第二段）
+                jobs.append(('→', '已驗收', '收驗', [f"D.PRCPCD={L}", f"D.PRPONO={lit(r['PO'])}", f"D.PRPOSQ={num(r['POSQ'] or 0)}"], 50))
         elif t == '物料請購':
             po_job('→', '轉物料採購', r['PO'], r['POSQ'])
             jobs.append(('→', '轉物料採購', '物料採購', [f"D.POCPCD={L}", f"D.PORLNO={lit(no)}", f"D.PORLSQ={num(sq)}"], 20))
@@ -758,6 +760,8 @@ class Live:
                 jobs.append(('←', '物料請購', '物料請購', [f"D.POCPCD={L}", f"D.POPRNO={lit(r['PR'])}"] + ([f"D.PORLSQ={num(r['PRSQ'])}"] if r['PRSQ'] else []), 20))
         elif t == '收驗':
             po_job('←', '採購', r['PO'], r['POSQ'])
+            if (r['PO'] or '').startswith('GP'):   # 2026-12-23 往前一路到請購
+                jobs.append(('←', '請購', '請購', [f"D.PRCPCD={L}", f"D.PRPONO={lit(r['PO'])}", f"D.PRPOSQ={num(r['POSQ'] or 0)}"], 20))
             jobs.append(('→', '請款', '請款', rp_by_source(f"A.APTSNO={lit(no)} AND A.APTSNL={num(sq)}"), 20))
             if r['INV']:
                 jobs.append(('→', '請款(同發票)', '請款', [f"EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO={lit(r['INV'])})"], 20))
@@ -797,6 +801,35 @@ class Live:
                 ' '.join(x for x in (d['APPYAM'], f"票號 {d['APNTNO']}" if d['APNTNO'] else '', f"到期 {ymd(d['APDUDT'])}" if d['APDUDT'] not in ('', '0') else '',
                                     f"轉入 {d['APDPBK']} {d['APDPBA']}".strip() if d['APDPBK'] or d['APDPBA'] else '') if x) for d in pd)
         run_jobs(jobs)
+        # ---- 2026-12-23 整條線 請購↔採購↔驗收↔請款：往下查請款、標明「尚未驗收／尚未請款」、請款往上查採購請購
+        def none_rec(txt): return dict(id='', ntype='', dt='', code='', seq='', title=txt, meta={}, raw={})
+        def ref(x): return f"{x['NO']}-{x['SQ']}"
+        if t in ('請購', '採購') and ((r['PO'] or '').startswith('GP') if t == '請購' else True):
+            rc = [x['raw'] for a, rel, x in rels if x['ntype'] == '收驗'][:100]
+            if rc:
+                cond = '(' + ' OR '.join(f"(A.APTSNO={lit(i['NO'])} AND A.APTSNL={num(i['SQ'])})" for i in rc) + ')'
+                j2 = [('→', '請款', '請款', rp_by_source(cond), 20)]
+                invs = sorted({i['INV'] for i in rc if i['INV']})
+                if invs:
+                    j2.append(('→', '請款(同發票)', '請款', [f"EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND {inlist('C.APCFNO', invs)})"], 20))
+                run_jobs(j2)
+            rp = [x['raw'] for a, rel, x in rels if x['ntype'] == '請款']
+            st = {'驗收狀態': (f"已驗收 {len(rc)} 筆：" + '、'.join(ref(i) for i in rc[:10]) + ('…' if len(rc) > 10 else '')) if rc else '尚未驗收',
+                  '請款狀態': (f"已請款 {len(rp)} 張：" + '、'.join(x['NO'] for x in rp[:10])) if rp else ('尚未請款（尚未驗收）' if not rc else '尚未請款')}
+            me['meta'] = {**st, **me['meta']}
+            if not rc: rels.append(('→', '驗收', none_rec('尚未驗收')))
+            if not rp: rels.append(('→', '請款', none_rec('尚未請款')))
+        elif t == '請購':   # 沒轉採購
+            me['meta'] = {'採購狀態': '尚未轉採購', **me['meta']}
+            rels.append(('→', '採購', none_rec('尚未轉採購')))
+        elif t == '收驗':
+            if not any(x['ntype'] == '請款' for a, rel, x in rels): rels.append(('→', '請款', none_rec('尚未請款')))
+        elif t == '請款':
+            rc = [x['raw'] for a, rel, x in rels if x['ntype'] == '收驗' and (x['raw']['PO'] or '').startswith('GP')]
+            prs = sorted({(i['PO'], str(i['POSQ'] or 0)) for i in rc})[:100]
+            if prs:
+                cd = [f"D.PRCPCD={L}", '(' + ' OR '.join(f"(D.PRPONO={lit(a)} AND D.PRPOSQ={num(b)})" for a, b in prs) + ')']
+                run_jobs([('←', '採購', '採購', cd, 100), ('←', '請購', '請購', cd, 100)])
         if t == '物料採購':   # 第二段：用剛查到的進貨/庫存異動，找請款明細指向它們的請款單
             ims = [x['raw'] for _, _, x in rels if x['ntype'] == '庫存異動'][:100]
             if ims:

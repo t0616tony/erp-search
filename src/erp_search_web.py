@@ -365,7 +365,7 @@ async function show(id,push=true){if(!id)return;const my=++seq;
   $('#rels').innerHTML=j.rels.map(x=>`<a href="#" data-id="${esc(x.id)}">${esc(x.arrow)} ${esc(x.rel)}：${esc(x.title)}${x.dt?` <span class="muted">[${esc(x.dt)}]</span>`:''}</a>`).join('');
   say(`單據內容與關聯 ${j.rels.length} 筆（${j.secs} 秒，即時 ERP）`)}catch(e){$('#me').textContent=e.message}}
 $('#rows').onclick=e=>{const tr=e.target.closest('tr.r');if(!tr)return;document.querySelectorAll('tr.sel').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel');hist=[];show(tr.dataset.id,false)};
-$('#rels').onclick=e=>{const a=e.target.closest('a');if(a){e.preventDefault();show(a.dataset.id)}};
+$('#rels').onclick=e=>{const a=e.target.closest('a');if(a){e.preventDefault();if(a.dataset.id)show(a.dataset.id)}};
 $('#back').onclick=()=>{const id=hist.pop();$('#back').hidden=!hist.length;show(id,false)};
 $('#go').onclick=search;
 ['#q','#d1','#d2','#ex'].forEach(s=>$(s).addEventListener('keydown',e=>{if(e.key==='Enter')search()}));

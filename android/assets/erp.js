@@ -455,6 +455,7 @@ class Live {
 
     if (t === '請購') {
       poJob('→', '轉採購', r.PO, r.POSQ);
+      if ((r.PO || '').startsWith('GP')) jobs.push(['→', '已驗收', '收驗', [`D.PRCPCD=${L}`, `D.PRPONO=${lit(r.PO)}`, `D.PRPOSQ=${num(r.POSQ || 0)}`], 50]);   // 2026-12-23 請購直接看驗收
     } else if (t === '物料請購') {
       poJob('→', '轉物料採購', r.PO, r.POSQ);
       jobs.push(['→', '轉物料採購', '物料採購', [`D.POCPCD=${L}`, `D.PORLNO=${lit(no)}`, `D.PORLSQ=${num(sq)}`], 20]);
@@ -473,6 +474,7 @@ class Live {
       if (r.PR) jobs.push(['←', '物料請購', '物料請購', prJob(), 20]);
     } else if (t === '收驗') {
       poJob('←', '採購', r.PO, r.POSQ);
+      if ((r.PO || '').startsWith('GP')) jobs.push(['←', '請購', '請購', [`D.PRCPCD=${L}`, `D.PRPONO=${lit(r.PO)}`, `D.PRPOSQ=${num(r.POSQ || 0)}`], 20]);   // 2026-12-23
       jobs.push(['→', '請款', '請款', rpBySource(`A.APTSNO=${lit(no)} AND A.APTSNL=${num(sq)}`), 20]);
       if (r.INV) jobs.push(['→', '請款(同發票)', '請款', [`EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO=${lit(r.INV)})`], 20]);
     } else if (t === '庫存異動') {
@@ -506,6 +508,39 @@ class Live {
         (d.APDPBK || d.APDPBA) ? `轉入 ${d.APDPBK} ${d.APDPBA}`.trim() : ''].filter(Boolean).join(' ')).join('；');
     }
     await runJobs(jobs);
+    // ---- 2026-12-23 整條線 請購↔採購↔驗收↔請款：往下查請款、標明「尚未驗收／尚未請款」、請款往上查採購請購
+    const noneRec = txt => ({ id: '', ntype: '', dt: '', code: '', seq: '', title: txt, meta: {}, raw: {} });
+    const refNo = x => `${x.NO}-${x.SQ}`;
+    if ((t === '請購' && (r.PO || '').startsWith('GP')) || t === '採購') {
+      const rc = rels.filter(x => x[2].ntype === '收驗').map(x => x[2].raw).slice(0, 100);
+      if (rc.length) {
+        const cond = '(' + rc.map(i => `(A.APTSNO=${lit(i.NO)} AND A.APTSNL=${num(i.SQ)})`).join(' OR ') + ')';
+        const j2 = [['→', '請款', '請款', rpBySource(cond), 20]];
+        const invs = [...new Set(rc.map(i => i.INV).filter(Boolean))].sort();
+        if (invs.length) j2.push(['→', '請款(同發票)', '請款', [`EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND ${inlist('C.APCFNO', invs)})`], 20]);
+        await runJobs(j2);
+      }
+      const rp = rels.filter(x => x[2].ntype === '請款').map(x => x[2].raw);
+      const st = {
+        '驗收狀態': rc.length ? `已驗收 ${rc.length} 筆：` + rc.slice(0, 10).map(refNo).join('、') + (rc.length > 10 ? '…' : '') : '尚未驗收',
+        '請款狀態': rp.length ? `已請款 ${rp.length} 張：` + rp.slice(0, 10).map(x => x.NO).join('、') : (rc.length ? '尚未請款' : '尚未請款（尚未驗收）'),
+      };
+      me.meta = Object.assign({}, st, me.meta);
+      if (!rc.length) rels.push(['→', '驗收', noneRec('尚未驗收')]);
+      if (!rp.length) rels.push(['→', '請款', noneRec('尚未請款')]);
+    } else if (t === '請購') {
+      me.meta = Object.assign({ '採購狀態': '尚未轉採購' }, me.meta);
+      rels.push(['→', '採購', noneRec('尚未轉採購')]);
+    } else if (t === '收驗') {
+      if (!rels.some(x => x[2].ntype === '請款')) rels.push(['→', '請款', noneRec('尚未請款')]);
+    } else if (t === '請款') {
+      const rc = rels.filter(x => x[2].ntype === '收驗' && (x[2].raw.PO || '').startsWith('GP')).map(x => x[2].raw);
+      const prs = [...new Set(rc.map(i => `${i.PO}\u0001${String(i.POSQ || 0)}`))].sort().slice(0, 100).map(k => k.split('\u0001'));
+      if (prs.length) {
+        const cd = [`D.PRCPCD=${L}`, '(' + prs.map(([a, b]) => `(D.PRPONO=${lit(a)} AND D.PRPOSQ=${num(b)})`).join(' OR ') + ')'];
+        await runJobs([['←', '採購', '採購', cd, 100], ['←', '請購', '請購', cd, 100]]);
+      }
+    }
     if (t === '物料採購') {   // 第二段：用剛查到的進貨/庫存異動，找請款明細指向它們的請款單
       const ims = rels.filter(x => x[2].ntype === '庫存異動').map(x => x[2].raw).slice(0, 100);
       if (ims.length) await runJobs([['→', '請款', '請款', rpBySource('(' + ims.map(i =>

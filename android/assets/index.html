@@ -171,10 +171,10 @@ function showList() {
   window.scrollTo(0, listScroll);
 }
 let listScroll = 0;
-$('list').addEventListener('click', e => { const it = e.target.closest('.item'); if (it) { listScroll = window.scrollY; openNode(it.dataset.id, true); } });
+$('list').addEventListener('click', e => { const it = e.target.closest('.item'); if (it && it.dataset.id) { listScroll = window.scrollY; openNode(it.dataset.id, true); } });
 $('detail').addEventListener('click', e => {
   if (e.target.id === 'back') { goBack(); return; }
-  const it = e.target.closest('.item'); if (it) openNode(it.dataset.id, true);
+  const it = e.target.closest('.item'); if (it && it.dataset.id) openNode(it.dataset.id, true);
 });
 
 // ---------------- 單據內容＋關聯
