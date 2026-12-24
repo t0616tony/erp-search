@@ -179,7 +179,7 @@ class H(BaseHTTPRequestHandler):
                 if reuse: rows, errs = ls[1], ls[3]
                 else:
                     rows = L.search(q, ty, ex, d1, d2, min(lim or 300, 300))[0]; errs = list(getattr(L, 'last_errors', {}) or {})
-                keep = ('類型', '請購單號', '請購日期', '請購人', '品名', '採購單號', '採購日期', '廠商', '採購金額', '進貨/收驗單號', '進貨日期', '請款單號')
+                keep = ('類型', '請購單號', '請購日期', '請購人', '品名', '採購單號', '採購日期', '廠商', '採購金額', '進貨/收驗單號', '進貨日期', '入庫性質', '請款單號')
                 g = L.pending_lists(rows[:300])
                 return self._send(200, {'n': min(len(rows), 300), 'reused': reuse, 'errors': errs, 'secs': round(time.time() - t0, 1), 'groups': {k: [{c: r[c] for c in keep} for r in v][:200] for k, v in g.items()}})
             if u.path == '/api/price':        # 某料號歷次採購單價
@@ -325,7 +325,7 @@ dt{color:#666}dd{margin:0;word-break:break-all}
 #login form{background:#fff;padding:20px 24px;border-radius:8px;width:360px;display:flex;flex-direction:column;gap:10px}
 #login h3{margin:0}#lerr{color:#c0392b;font-size:13px}
 @media (prefers-color-scheme:dark){body{background:#14171c;color:#e6e8eb}header,#left,#login form{background:#1d2229;border-color:#2c333d}input,select,button{background:#14171c;color:#e6e8eb;border-color:#3a424d}#status{background:#181c22;color:#98a2b3;border-color:#2c333d}th{background:#242b34}td,th{border-color:#2c333d}tr.r:hover{background:#243044}tr.sel{background:#2b3f63}dl{background:#181c22;border-color:#2c333d}#rels a{color:#8ab4f8;border-color:#2c333d}.tag{background:#2b3340;color:#cdd5e0}#left{border-color:#2c333d}}
-.tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}
+.tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}
 .acts{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}h3.g{font-size:14px;margin:14px 0 6px}.pl a,.dl a{display:block;padding:6px 8px;border-bottom:1px solid #8883;text-decoration:none;color:inherit}.warn{color:#c0392b;font-weight:600}
 td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
 .adv{display:contents}#tgl{display:none}
@@ -375,7 +375,7 @@ TYPES.forEach(t=>$('#type').add(new Option(t,t)));
 const say=(s,w)=>{const e=$('#status');e.textContent=s;e.style.color=w?'#d33':'';e.style.fontWeight=w?'600':''}, esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let seq=0, hist=[], ready=false, cur=null;
 // ---- v1.12 共用小工具（網頁版與手機版相同）：進度時間軸、分享短版、卡了幾天、單價走勢
-const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','庫存異動']],['請款',['請款']],['付款',['付款']]];
+const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','採購入庫','庫存異動']],['請款',['請款']],['付款',['付款']]];
 const d8=s=>{const m=String(s||'').replace(/\D/g,'');return m.length===8?new Date(+m.slice(0,4),+m.slice(4,6)-1,+m.slice(6,8)):null};
 const daysSince=s=>{const d=s instanceof Date?s:d8(s);return d?Math.max(0,Math.floor((Date.now()-d.getTime())/864e5)):null};
 function stages(docs){return STG.map(([n,ts])=>{const mine=docs.filter(x=>ts.includes(x.ntype));const ds=mine.map(x=>d8(x.dt)).filter(Boolean).sort((a,b)=>a-b);return {n,d:ds[0]||null,has:mine.length>0,codes:[...new Set(mine.map(x=>x.code).filter(Boolean))]}})}
@@ -476,8 +476,8 @@ $('#me').onclick=e=>{const b=e.target.closest('button');
  const a=e.target.closest('a');if(a){e.preventDefault();if(a.dataset.id)show(a.dataset.id);else if(a.dataset.q){$('#q').value=a.dataset.q;$('#type').value='全部';search()}}};
 async function priceOf(item){say('查歷史單價中…');try{const j=await api('/api/price?item='+encodeURIComponent(item));
  const us=j.rows.map(r=>r.unit).filter(x=>x>0),lo=Math.min(...us),hi=Math.max(...us),fm=n=>Number(n).toLocaleString('zh-TW',{maximumFractionDigits:2});
- panel(`<h2>料號 ${esc(item)} 歷次採購</h2>${priceSummary(j.rows,fm)}<div class="muted">單價＝金額÷數量（推算，可能含稅，未區分幣別，僅供參考）。綠＝最低、紅＝最高。點單號跳到該單。${j.rows.length>=60?'<span class="warn">只列最近 60 筆。</span>':''}</div><table><tr><th>日期</th><th>廠商</th><th>數量</th><th>金額</th><th>單價</th></tr>`+
-  j.rows.map(r=>`<tr><td class="dt">${esc(r.dt)}</td><td><a href="#" data-id="${esc(r.id)}">${esc(r.vendor)||esc(r.code)}</a></td><td>${fm(r.qty)}</td><td>${fm(r.amt)}</td><td class="${us.length>1&&r.unit===lo?'low':us.length>1&&r.unit===hi?'high':''}">${fm(r.unit)}</td></tr>`).join('')+'</table>');
+ panel(`<h2>料號 ${esc(item)} 歷次採購</h2>${priceSummary(j.rows,fm)}<div class="muted">單價＝金額÷數量（推算，可能含稅，未區分幣別，僅供參考）。綠＝最低、紅＝最高。點單號跳到該單。${j.rows.length>=60?'<span class="warn">只列最近 60 筆。</span>':''}</div><table><tr><th>日期</th><th>廠商</th><th>數量</th><th>已入庫/驗收</th><th>金額</th><th>單價</th></tr>`+
+  j.rows.map(r=>`<tr><td class="dt">${esc(r.dt)}</td><td><a href="#" data-id="${esc(r.id)}">${esc(r.vendor)||esc(r.code)}</a></td><td>${fm(r.qty)}</td><td>${fm(r.rcv||0)}</td><td>${fm(r.amt)}</td><td class="${us.length>1&&r.unit===lo?'low':us.length>1&&r.unit===hi?'high':''}">${fm(r.unit)}</td></tr>`).join('')+'</table>');
  say(`歷次採購 ${j.rows.length} 筆`)}catch(e){say(e.message)}}
 let pendJ=null,pendOld=false,dupJ=null,dupSame=false;
 function pendPanel(){const KD={'未採購':'請購日期','未驗收':'採購日期','未請款':'進貨日期'};let hid=0;
