@@ -860,7 +860,7 @@ CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部�
               '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
               '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果']
 
-def _chain_rows(L, recs):
+def _chain_rows(L, recs, pay=True):
     """把搜尋結果展開成「請購→採購→進貨/收驗→請款」流程，每組（採購明細×進貨×請款）一列。"""
     m = L.m
     gp, mpo = set(), set()            # (公司, 採購單, 序號)
@@ -973,7 +973,7 @@ def _chain_rows(L, recs):
         elif t == '收驗': rows.append(_row('事務', [], None, None, r, None, h))
         else: rows.append(_row('費用(無採購)', [], None, None, None, r, h))
     # 請款 → 付款（APPAHP.APAPNO 或 RP 本身 = APWODP.APVSNO → APWONO = 付款單）
-    pays = _pay_for_rps(L, [x['_rp'] for x in rows if x['_rp']])
+    pays = _pay_for_rps(L, [x['_rp'] for x in rows if x['_rp']]) if pay else {}   # 未結清單不需要付款欄（2026-12-24 加速）
     out, seen = [], set()
     for x in rows:
         rp = x.pop('_rp')
@@ -1067,7 +1067,7 @@ Live.chain_rows = _chain_rows
 def pending_lists(L, recs):
     """未結清單：把搜尋結果展開成流程後，找出卡在哪一關的列（依搜尋結果推算，非 ERP 結案狀態）。"""
     out = {'未採購': [], '未驗收': [], '未請款': []}
-    for r in L.chain_rows(recs):
+    for r in L.chain_rows(recs, pay=False):   # 分類只看請購／採購／進貨／請款單號，不需要付款
         if r['請購單號'] and not r['採購單號']: out['未採購'].append(r)
         elif r['採購單號'] and not r['進貨/收驗單號']: out['未驗收'].append(r)
         elif r['進貨/收驗單號'] and not r['請款單號']: out['未請款'].append(r)
@@ -1088,17 +1088,25 @@ def price_history(L, item, limit=60):
     out.sort(key=lambda r: r['dt'], reverse=True)
     return out[:limit]
 
-def dup_invoices(L, d1='', d2='', limit=30):
-    """同一張發票號碼出現在兩張以上有效請款單（分批請款可能正常，僅提示人工確認）。回傳 [{inv, n, rps:[請款記錄]}]。"""
+def dup_invoices(L, d1='', d2='', limit=60):
+    """同一張發票號碼出現在兩張以上有效請款單（分批請款可能正常，僅提示人工確認）。回傳 [{inv, n, rps:[請款記錄], same}]。
+    先找出「同發票＋同金額」的組（same，最可疑）排最前面，再依張數，才截 limit 組（v1.12；v1.11 先截再排，會把 same 擠掉）。"""
     cond = ''.join([f" AND H.APPMRD>={int(d1)}" if d1 else '', f" AND H.APPMRD<={int(d2)}" if d2 else ''])
-    rows = L.q("SELECT C.APCPCD CP,C.APCFNO INV,COUNT(DISTINCT C.APPMNO) N FROM PRDDTA.APPACP C JOIN PRDDTA.APPAHP H ON H.APCPCD=C.APCPCD AND H.APPMNO=C.APPMNO "
-               "WHERE " + NOTVOID.format(a='H', c='APVVCD') + " AND C.APCFNO<>''" + cond +
+    base = ("FROM PRDDTA.APPACP C JOIN PRDDTA.APPAHP H ON H.APCPCD=C.APCPCD AND H.APPMNO=C.APPMNO "
+            "WHERE " + NOTVOID.format(a='H', c='APVVCD') + " AND C.APCFNO<>''" + cond)
+    rows = L.q("SELECT C.APCPCD CP,C.APCFNO INV,COUNT(DISTINCT C.APPMNO) N " + base +
                " GROUP BY C.APCPCD,C.APCFNO HAVING COUNT(DISTINCT C.APPMNO)>1")   # 不加 ORDER BY：DB2 會估算逾時（SQL0666）
-    rows = sorted(rows, key=lambda r: (-int(r['N']), r['INV']))[:int(limit)]
+    same, seen = set(), {}   # 同發票＋同金額：只查候選發票的明細（不用 GROUP BY 多一個鍵，全表會讓 DB2 逾時 SQL0666），在程式裡比
+    invs = sorted({r['INV'] for r in rows})
+    for i in range(0, len(invs), 200):
+        part = ','.join(lit(x) for x in invs[i:i + 200])
+        for r in L.q("SELECT C.APCPCD CP,C.APCFNO INV,C.APPMNO NO,H.APMTSO AMT " + base + f" AND C.APCFNO IN ({part})"):
+            k = (r['CP'], r['INV'], str(r['AMT']).strip()); seen.setdefault(k, set()).add(r['NO'])
+            if len(seen[k]) > 1: same.add((r['CP'], r['INV']))
+    rows = sorted(rows, key=lambda r: ((r['CP'], r['INV']) not in same, -int(r['N']), r['INV']))[:int(limit)]
     def one(r):
         recs = L.fetch('請款', [f"H.APCPCD={lit(r['CP'])}", f"EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO={lit(r['INV'])})"], 20, rmk=False)
-        amts = [x['meta'].get('金額', '') for x in recs]
-        return {'inv': r['INV'], 'n': int(r['N']), 'rps': recs, 'same': len(set(amts)) < len(amts)}   # same＝其中有請款金額相同（最可疑）
+        return {'inv': r['INV'], 'n': int(r['N']), 'rps': recs, 'same': (r['CP'], r['INV']) in same}
     return sorted(L.ex.map(one, rows), key=lambda g: (not g['same'], -g['n'], g['inv']))
 
 Live.pending_lists = pending_lists

@@ -63,6 +63,10 @@ h3{font-size:14px;color:var(--sub);margin:14px 2px 8px;font-weight:600}
 .lo{color:#1d6b34;font-weight:700}.hi{color:var(--warn);font-weight:700}
 .item .ttl{line-height:1.5}
 main{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
+.tl{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin:0 0 10px;font-size:13px}.tl-s{background:var(--chip);border-radius:8px;padding:3px 8px}.tl-s b{margin-left:5px}.tl-s i{margin-left:5px;font-style:normal;color:var(--sub)}.tl-miss{background:#fbe0d6;color:#9a3412}.tl-a{color:var(--sub)}
+@media (prefers-color-scheme:dark){.tl-miss{background:#4a2a1d;color:#f4a98a}}
+.psum{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 10px;line-height:1.6;font-size:14px}.psum .muted{color:var(--sub);font-size:12px}
+#retry{display:none;margin-top:6px;width:100%}#retry.on{display:block}
 </style>
 </head>
 <body>
@@ -87,6 +91,7 @@ main{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
   </div>
   <div id="updbar" style="display:none;background:#ffd966;color:#000;padding:8px 10px;border-radius:8px;margin:6px 0;font-weight:bold"></div>
   <div id="status">啟動中…</div>
+  <button class="btn" id="retry">重新連線</button>
 </header>
 <main>
   <section id="list"></section>
@@ -108,6 +113,30 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const say = (s, err) => { $('status').textContent = s; $('status').className = err ? 'err' : ''; };
 const hasNative = typeof Native !== 'undefined';
+// ---- v1.12 共用小工具（網頁版與手機版相同）：進度時間軸、分享短版、卡了幾天、單價走勢
+const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','庫存異動']],['請款',['請款']],['付款',['付款']]];
+const d8=s=>{const m=String(s||'').replace(/\D/g,'');return m.length===8?new Date(+m.slice(0,4),+m.slice(4,6)-1,+m.slice(6,8)):null};
+const daysSince=s=>{const d=s instanceof Date?s:d8(s);return d?Math.max(0,Math.floor((Date.now()-d.getTime())/864e5)):null};
+function stages(docs){return STG.map(([n,ts])=>{const mine=docs.filter(x=>ts.includes(x.ntype));const ds=mine.map(x=>d8(x.dt)).filter(Boolean).sort((a,b)=>a-b);return {n,d:ds[0]||null,has:mine.length>0,codes:[...new Set(mine.map(x=>x.code).filter(Boolean))]}})}
+function tlHtml(docs){const S=stages(docs),last=S.map(s=>s.has).lastIndexOf(true);if(last<0)return '';
+ const md=d=>d?`${d.getMonth()+1}/${d.getDate()}`:'';let prev=null,h='';
+ S.forEach((s,i)=>{if(i>last)return;
+  if(!s.has){h+=`<span class="tl-s tl-miss">${s.n} 無</span>`;return}
+  const gap=prev&&s.d?Math.round((s.d-prev)/864e5):null;if(s.d)prev=s.d;
+  h+=`${h?'<span class="tl-a">→</span>':''}<span class="tl-s">${s.n}<b>${md(s.d)}</b>${gap!==null?`<i>+${gap}天</i>`:''}</span>`});
+ const nx=S[last+1],ld=S[last].d;
+ if(nx&&ld&&last<3)h+=`<span class="tl-a">→</span><span class="tl-s tl-miss">${nx.n} 尚無（已 ${daysSince(ld)} 天）</span>`;
+ return `<div class="tl">${h}</div>`}
+function shortText(docs){const S=stages(docs),last=S.map(s=>s.has).lastIndexOf(true);if(last<0)return '';
+ const parts=[];S.forEach((s,i)=>{if(i>last)return;parts.push(s.has?`${s.n} ${s.codes.slice(0,3).join('、')}${s.codes.length>3?` 等${s.codes.length}張`:''}`:`（${s.n}：無）`)});
+ if(last<3)parts.push(`（尚無${S[last+1].n}）`);return parts.join(' → ')}
+function sparkSvg(vals){if(vals.length<2)return '';const w=240,h=48,mn=Math.min(...vals),mx=Math.max(...vals),r=mx-mn||1;
+ const pts=vals.map((v,i)=>`${(i*(w-8)/(vals.length-1)+4).toFixed(1)},${(h-6-(v-mn)/r*(h-12)).toFixed(1)}`);
+ return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="max-width:320px;display:block;margin:6px 0"><polyline fill="none" stroke="currentColor" stroke-width="2" points="${pts.join(' ')}"/><circle cx="${pts[pts.length-1].split(',')[0]}" cy="${pts[pts.length-1].split(',')[1]}" r="3.5" fill="currentColor"/></svg>`}
+function priceSummary(rows,fm){const us=rows.filter(r=>r.unit>0);if(!us.length)return '';const u=us.map(r=>r.unit),avg=u.reduce((a,b)=>a+b,0)/u.length,cur=us[0],pre=us[1];
+ const chg=pre?((cur.unit-pre.unit)/pre.unit*100):null;
+ return `<div class="psum"><div>上次：${esc(cur.dt)} ${esc(cur.vendor||cur.code)}　單價 <b>${fm(cur.unit)}</b>${chg!==null?`（比前一次 <b class="${chg>0?'hi':chg<0?'lo':''}">${chg>0?'+':''}${chg.toFixed(1)}%</b>）`:''}</div><div>最低 ${fm(Math.min(...u))}　最高 ${fm(Math.max(...u))}　平均 ${fm(avg)}（${us.length} 筆）</div>${sparkSvg(us.slice().reverse().map(r=>r.unit))}<div class="muted">走勢：左舊 → 右新</div></div>`}
+
 
 // ---------------- 與 Android 端的橋接：q(sql, max) → Promise<[{欄:值}]>
 const pending = new Map(); let qid = 0;
@@ -120,22 +149,35 @@ window.Native_done = (id, ok) => {
 };
 const q = (sql, mx = 0) => new Promise((res, rej) => { const id = 'q' + (++qid); pending.set(id, { res, rej }); Native.query(id, sql, mx); });
 
-let live = null, seq = 0, lastRows = [], curNode = null, panelOpen = false;
+let lastMsg = '', lastWarn = false, live = null, seq = 0, lastRows = [], curNode = null, panelOpen = false, lastKey = '';   // lastKey＝產生 lastRows 的搜尋條件（未結清單重用，不重查）
 const stack = [];   // 單據內容的瀏覽紀錄（返回鍵用）
 
 window.Native_conn = async (state, msg) => {
   if (state === 'needcred') { say('請先設定 ERP 帳號密碼'); askCred(''); return; }
   if (state === 'loginfail') { say('ERP 登入失敗', true); askCred('ERP 登入失敗：' + msg); return; }
-  if (state === 'err') { say(msg.startsWith('連不上') ? msg : '連不上 ERP：' + msg + '（請確認連公司 Wi-Fi 或 VPN）', true); $('go').disabled = true; return; }
+  if (state === 'err') { say(msg.startsWith('連不上') ? msg : '連不上 ERP：' + msg + '（請確認連公司 Wi-Fi 或 VPN）', true); $('go').disabled = true; connErr = true; $('retry').className = 'on'; return; }
+  connErr = false; $('retry').className = '';
   try {
     live = await ErpLive.Live.create(q, s => say(s));
     $('go').disabled = false;
     say('已連線 ERP（即時、唯讀）。可輸入多個關鍵字，用空白分隔');
-    checkWatches(true);
+    setTimeout(() => checkWatches(true), 6000);   // 晚幾秒再查追蹤名單，不和你的第一次搜尋搶連線
   } catch (e) { say('載入主檔失敗：' + e.message, true); }
 };
 
-function connect() { live = null; $('go').disabled = true; say('連線 ERP 中…（只讀，不會修改資料）'); Native.connect(); }
+let connErr = false, hiddenAt = 0, connecting = false;
+function connect(force) { live = null; $('go').disabled = true; $('retry').className = ''; say('連線 ERP 中…（只讀，不會修改資料）'); (force && Native.reconnect) ? Native.reconnect() : Native.connect(); }
+$('retry').onclick = () => connect(true);
+// v1.12：連線失敗後接上網路、或手機休眠一陣子後切回來，自動重連（不用再重開 App 或重輸密碼）
+window.addEventListener('online', () => { if (hasNative && !live && connErr) connect(true); });
+document.addEventListener('visibilitychange', async () => {
+  if (!hasNative) return;
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (!live) { if (connErr) connect(true); return; }
+  if (Date.now() - hiddenAt < 60000) return;      // 離開不到 1 分鐘：連線通常還活著
+  try { await Promise.race([q('VALUES 1'), new Promise((_, rej) => setTimeout(() => rej(new Error('逾時')), 10000))]); }
+  catch (e) { say('連線已中斷，自動重新連線中…'); connect(true); }
+});
 
 function askCred(why) {
   $('why').textContent = why || '';
@@ -171,17 +213,17 @@ async function search() {
     const { rows, more, notice } = await live.search(text, ty, ex, d1, d2, lim);
     if (my !== seq) return;
     remember(text);
-    lastRows = rows; shown = 0; listScroll = 0; stack.length = 0; showList();
+    lastRows = rows; lastKey = JSON.stringify([text, ty, ex, d1, d2, lim]); shown = 0; listScroll = 0; stack.length = 0; showList();
     let msg = `找到 ${rows.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`;
     if (more.length) msg += `；${more.join('、')} 超過上限，只列最新`;
     if (notice) msg += `；⚠ ${notice}`;
-    say(msg, !!notice);
+    lastMsg = msg; lastWarn = !!notice; say(msg, !!notice); drawChips();
   } catch (e) { if (my === seq) say('查詢失敗：' + e.message, true); }
 }
 $('go').onclick = search;
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
 $('ex').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
-$('clr').onclick = () => { for (const id of ['q', 'd1', 'd2', 'ex']) $(id).value = ''; $('ty').value = '全部'; lastRows = []; shown = 0; stack.length = 0; showList(); say('已清除'); };
+$('clr').onclick = () => { for (const id of ['q', 'd1', 'd2', 'ex']) $(id).value = ''; $('ty').value = '全部'; lastRows = []; lastKey = ''; shown = 0; stack.length = 0; showList(); say('已清除'); };
 
 function itemHtml(r, extra = '') {
   return `<div class="item" data-id="${esc(r.id)}"><div class="top">${extra}<span class="tag t-${esc(r.ntype)}">${esc(r.ntype)}</span><span>${esc(r.dt)}</span></div><div class="ttl">${esc(r.title)}</div></div>`;
@@ -209,6 +251,7 @@ function showList() {
   $('list').innerHTML = lastRows.length ? lastRows.slice(0, shown).map(r => itemHtml(r)).join('') + sentinel() : '<div class="empty">輸入關鍵字後按「搜尋」</div>';
   watchSent();
   window.scrollTo(0, listScroll);
+  if (lastMsg && lastRows.length) say(lastMsg, lastWarn);
 }
 let listScroll = 0;
 $('list').addEventListener('click', e => { const it = e.target.closest('.item'); if (it && it.dataset.id) { listScroll = window.scrollY; openNode(it.dataset.id, true); } });
@@ -216,6 +259,9 @@ $('detail').addEventListener('click', e => {
   if (e.target.id === 'back') { goBack(); return; }
   const b = e.target.closest('button');
   if (b && b.id === 'cp' && curNode) { copyText([`${curNode.me.title} [${curNode.me.dt}]`].concat(curNode.rels.map(([a, rel, x]) => `${a} ${rel}：${x.title}` + (x.dt ? ` [${x.dt}]` : ''))).join('\n')); return; }
+  if (b && b.id === 'cps' && curNode) { copyText(`${curNode.me.title.split(' ').slice(0, 3).join(' ')}\n` + shortText([curNode.me].concat(curNode.rels.map(r => r[2])))); return; }
+  if (b && b.id === 'oldtg') { pendOld = !pendOld; pendPanel(); return; }
+  if (b && b.id === 'samtg') { dupSame = !dupSame; dupPanel(); return; }
   if (b && b.id === 'ph') { priceOf(b.dataset.item); return; }
   if (b && b.id === 'wt' && curNode) { toggleWatch(curNode); b.textContent = isWatched(curNode.me.id) ? '取消追蹤' : '加入追蹤'; say(isWatched(curNode.me.id) ? '已加入追蹤名單，之後有新連線會告知' : '已取消追蹤'); return; }
   const wr = e.target.closest('[data-wid]'); if (wr) { const w = watches().find(x => x.id === wr.dataset.wid); if (w) { w.seen = w.rels.slice(); saveWatches(watches().map(x => x.id === w.id ? w : x)); } openNode(wr.dataset.wid, true); return; }
@@ -226,7 +272,7 @@ $('detail').addEventListener('click', e => {
 // ---------------- 單據內容＋關聯
 async function openNode(id, push) {
   if (!live || !id) return;
-  if (push) stack.push(id);
+  if (push) { if (panelOpen && curPanel) stack.push({ p: curPanel }); stack.push(id); }   // 從面板（未結清單／歷史單價…）點進單據：先記下面板，返回時能回到面板
   panelOpen = false;
   const my = ++seq, t0 = Date.now();
   $('list').style.display = 'none'; $('detail').style.display = 'block';
@@ -239,7 +285,8 @@ async function openNode(id, push) {
     const meta = Object.entries(me.meta).filter(([, v]) => v).map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
     $('detail').innerHTML = `<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>${esc(me.ntype)} ${esc(me.code)}${me.seq ? '-' + esc(me.seq) : ''}</h2></div>` +
       `<div class="item" style="cursor:default"><div class="top"><span class="tag">${esc(me.ntype)}</span><span>${esc(me.dt)}</span></div><div class="ttl">${esc(me.title)}</div></div>` +
-      `<div class="acts"><button class="btn ghost" id="cp">複製關聯</button><button class="btn ghost" id="wt" data-id="${esc(me.id)}">${isWatched(me.id) ? '取消追蹤' : '加入追蹤'}</button>${me.meta['料號'] ? `<button class="btn ghost" id="ph" data-item="${esc(me.meta['料號'])}">歷史單價</button>` : ''}</div>` +
+      `<div class="acts"><button class="btn ghost" id="cp">複製關聯</button><button class="btn ghost" id="cps">複製短版</button><button class="btn ghost" id="wt" data-id="${esc(me.id)}">${isWatched(me.id) ? '取消追蹤' : '加入追蹤'}</button>${me.meta['料號'] ? `<button class="btn ghost" id="ph" data-item="${esc(me.meta['料號'])}">歷史單價</button>` : ''}</div>` +
+      tlHtml([me].concat(rels.map(r => r[2]))) +
       (meta ? `<table>${meta}</table>` : '') +
       `<h3>關聯（${rels.length}）點一下可跳過去</h3>` +
       (rels.length ? rels.map(([a, rel, x]) => itemHtml(x, `<span>${esc(a)} ${esc(rel)}</span>`)).join('') : '<div class="empty">沒有關聯資料</div>');
@@ -250,10 +297,11 @@ async function openNode(id, push) {
 // Android 返回鍵：回上一張單據 → 回搜尋結果 → 離開程式（回傳 false）
 window.goBack = () => {
   if ($('dlg').classList.contains('on')) { $('dlg').classList.remove('on'); return true; }
-  if (panelOpen) { panelOpen = false; seq++; if (stack.length) openNode(stack[stack.length - 1], false); else showList(); return true; }
+  const top = () => stack[stack.length - 1];
+  const render = () => { const t = top(); if (!t) showList(); else if (typeof t === 'string') openNode(t, false); else showPanel(t.p, true); };
+  if (panelOpen) { panelOpen = false; seq++; if (top() && typeof top() !== 'string') stack.pop(); render(); return true; }
   if (!stack.length) return false;
-  stack.pop(); seq++;
-  if (stack.length) openNode(stack[stack.length - 1], false); else showList();
+  stack.pop(); seq++; render();
   return true;
 };
 
@@ -261,8 +309,9 @@ window.goBack = () => {
 const RK = 'erp_recent';
 const recent = () => { try { return JSON.parse(localStorage.getItem(RK) || '[]'); } catch (e) { return []; } };
 function remember(t) { t = (t || '').trim(); if (!t) return; try { localStorage.setItem(RK, JSON.stringify([t].concat(recent().filter(x => x !== t)).slice(0, 12))); } catch (e) {} drawChips(); }
-function drawChips() { const r = recent(); $('chips').className = r.length ? 'on' : ''; $('chips').innerHTML = r.map(t => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join(''); }
+function drawChips() { const r = recent(); $('chips').className = r.length && (!lastRows.length || document.activeElement === $('q')) ? 'on' : ''; $('chips').innerHTML = r.map(t => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join(''); }
 $('chips').addEventListener('click', e => { const c = e.target.closest('.chip'); if (c) { $('q').value = c.dataset.t; search(); } });
+$('q').addEventListener('focus', drawChips); $('q').addEventListener('blur', () => setTimeout(drawChips, 250));
 drawChips();
 
 // ---------------- 追蹤名單：加入單據後，每次開啟／連線 ERP 會檢查有沒有「新連上的關聯」（例如請購多了採購、驗收、請款）
@@ -280,7 +329,7 @@ function toggleWatch(n) {
 let watchNew = 0;
 async function checkWatches(silent) {
   const a = watches(); if (!a.length || !live) return 0;
-  let n = 0;
+  let n = 0; const s0 = seq;
   for (const w of a.slice(0, 20)) {
     try {
       const { me, rels } = await live.detail(w.id); if (!me) continue;
@@ -291,7 +340,7 @@ async function checkWatches(silent) {
   }
   saveWatches(a); watchNew = n;
   $('wlb').textContent = n ? `追蹤名單（${n} 筆有新連線）` : '追蹤名單';
-  if (n && silent) say(`🔔 追蹤名單有 ${n} 筆單據有新連線，按「條件 → 追蹤名單」看`, false);
+  if (n && silent && seq === s0 && !$('status').className) say(`🔔 追蹤名單有 ${n} 筆單據有新連線，按「條件 → 追蹤名單」看`, false);
   return n;
 }
 $('wlb').onclick = async () => {
@@ -315,8 +364,9 @@ function copyText(t) {
   const manual = () => { showPanel(head('複製關聯') + `<div class="sub">自動複製沒成功。請按住下面文字框 → 全選 → 複製。</div><textarea id="cptxt" rows="14" style="width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:10px">${esc(t)}</textarea>`); const x = $('cptxt'); x.focus(); x.select(); say('請手動複製', true); };
   if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, manual); else manual();
 }
-function showPanel(html) {
-  panelOpen = true; $('list').style.display = 'none'; $('detail').style.display = 'block';
+let curPanel = '';
+function showPanel(html, restore) {
+  curPanel = html; panelOpen = true; $('list').style.display = 'none'; $('detail').style.display = 'block';
   $('detail').innerHTML = html; window.scrollTo(0, 0);
 }
 const head = t => `<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>${esc(t)}</h2></div>`;
@@ -326,33 +376,50 @@ async function priceOf(item) {
   try {
     const rows = await live.priceHistory(item); if (my !== seq) return;
     const us = rows.map(r => r.unit).filter(x => x > 0), lo = Math.min(...us), hi = Math.max(...us);
-    showPanel(head(`料號 ${item} 歷次採購`) + `<div class="sub">單價＝金額÷數量（推算，可能含稅，僅供參考）。綠＝最低、紅＝最高，點一筆看該單。</div>` +
+    showPanel(head(`料號 ${item} 歷次採購`) + priceSummary(rows, fm) + `<div class="sub">單價＝金額÷數量（推算，可能含稅，未區分幣別，僅供參考）。綠＝最低、紅＝最高，點一筆看該單。${rows.length >= 60 ? '<b class="hi">只列最近 60 筆。</b>' : ''}</div>` +
       (rows.length ? rows.map(r => `<div class="item" data-id="${esc(r.id)}"><div class="top"><span class="tag t-${esc(r.ntype)}">${esc(r.ntype)}</span><span>${esc(r.dt)}</span><b style="margin-left:auto" class="${us.length > 1 && r.unit === lo ? 'lo' : us.length > 1 && r.unit === hi ? 'hi' : ''}">單價 ${fm(r.unit)}</b></div><div class="ttl">${esc(r.vendor || r.code)}　數量 ${fm(r.qty)}　金額 ${fm(r.amt)}</div></div>`).join('') : '<div class="empty">沒有採購紀錄</div>'));
     say(`歷次採購 ${rows.length} 筆`);
   } catch (e) { say('查詢失敗：' + e.message, true); }
+}
+let pendG = null, pendN = 0, pendOld = false, dupG = null, dupSame = false;
+function pendPanel() {
+  const KD = { '未採購': '請購日期', '未驗收': '採購日期', '未請款': '進貨日期' }; let hid = 0;
+  const body = Object.entries(pendG).map(([k, v]) => {
+    const rs = v.map(r => ({ r, d: daysSince(r[KD[k]]) })).sort((a, b) => (b.d ?? -1) - (a.d ?? -1));
+    const sh = rs.filter(x => pendOld || x.d === null || x.d <= 365).slice(0, 200); hid += rs.length - sh.length;
+    return `<div class="g">${esc(k)}（${sh.length}${sh.length < rs.length ? '／' + rs.length : ''}）</div>` + (sh.length ? sh.map(({ r, d }) => { const no = r['採購單號'] || r['請購單號'];
+      return `<div class="item" data-q="${esc(no.replace(/-\d+$/, ''))}"><div class="top"><b class="${d > 180 ? 'hi' : ''}">卡 ${d === null ? '?' : d} 天</b><span>${esc(r['採購日期'] || r['請購日期'])}</span>${r['採購金額'] ? `<span style="margin-left:auto">$${esc(fm(r['採購金額']))}</span>` : ''}</div><div class="ttl">${esc(no)} ${esc(r['品名'])}${r['廠商'] ? '　' + esc(r['廠商']) : ''}</div></div>`; }).join('') : '<div class="sub">沒有</div>');
+  }).join('');
+  showPanel(head('未結清單') + `<div class="sub">看了 ${pendN} 筆搜尋結果。依搜尋結果推算，不是 ERP 的結案狀態。「卡 N 天」＝從上一關的日期算到今天，由久到近排序；點一筆搜尋該單。</div>` +
+    (hid || pendOld ? `<div class="acts"><button class="btn ghost" id="oldtg">${pendOld ? '隱藏超過 1 年的' : `顯示超過 1 年的（${hid} 筆）`}</button></div>` : '') + body);
 }
 $('pend').onclick = async () => {
   if (!live) return;
   const [text, ty, ex, d1, d2] = args();
   if (!text && !(d1 || d2)) { say('請先輸入關鍵字或日期區間，再按「未結清單」'); return; }
-  say('展開流程中…（依目前條件，最多看 300 筆）'); const my = ++seq; $('q').blur();
+  const my = ++seq; $('q').blur(); const t0 = Date.now();
   try {
-    const { rows } = await live.search(text, ty, ex, d1, d2, 300);
+    // 條件沒變、且剛才搜尋的上限 ≥300（或不限）時，直接用畫面上的結果，不重查 ERP（省下整段搜尋時間；結果與重查相同）
+    const lim = parseInt($('lim').value, 10), same = lastKey && lastKey === JSON.stringify([text, ty, ex, d1, d2, lim]) && (lim === 0 || lim >= 300);
+    let rows;
+    if (same) { rows = lastRows; say(`用剛才的 ${Math.min(rows.length, 300)} 筆結果，展開請購→採購→驗收→請款中…`); }
+    else { say('搜尋中…（條件有變或上限較小，需重新查詢）'); rows = (await live.search(text, ty, ex, d1, d2, 300)).rows; if (my !== seq) return; say(`找到 ${rows.length} 筆，展開請購→採購→驗收→請款中…`); }
     const g = await live.pendingLists(rows.slice(0, 300)); if (my !== seq) return;
-    showPanel(head('未結清單') + `<div class="sub">看了 ${Math.min(rows.length, 300)} 筆搜尋結果。依搜尋結果推算，不是 ERP 的結案狀態；點一筆搜尋該單。</div>` +
-      Object.entries(g).map(([k, v]) => `<div class="g">${esc(k)}（${v.length}）</div>` + (v.length ? v.slice(0, 200).map(r => { const no = r['採購單號'] || r['請購單號'];
-        return `<div class="item" data-q="${esc(no.replace(/-\d+$/, ''))}"><div class="top"><span>${esc(r['採購日期'] || r['請購日期'])}</span>${r['採購金額'] ? `<span style="margin-left:auto">$${esc(fm(r['採購金額']))}</span>` : ''}</div><div class="ttl">${esc(no)} ${esc(r['品名'])}${r['廠商'] ? '　' + esc(r['廠商']) : ''}</div></div>`; }).join('') : '<div class="sub">沒有</div>')).join(''));
-    say('未結清單完成');
+    pendG = g; pendN = Math.min(rows.length, 300); pendOld = false; pendPanel();
+    say(`未結清單完成（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`);
   } catch (e) { say('查詢失敗：' + e.message, true); }
 };
+function dupPanel() {
+  const gs = dupG.filter(g => !dupSame || g.same), d1 = nd($('d1').value), d2 = nd($('d2').value);
+  showPanel(head('重複發票檢查') + `<div class="sub">${d1 || d2 ? '日期區間' : '全部期間'}內，同一個發票號碼出現在 2 張以上有效請款單。分批請款可能正常；<b class="hi">紅字＝其中有金額相同</b>，優先確認，且排最前面。${dupG.length >= 60 ? '<b class="hi">只列前 60 組。</b>' : ''}</div><div class="acts"><button class="btn ghost" id="samtg">${dupSame ? '顯示全部' : '只看金額相同'}</button></div>` +
+    (gs.length ? gs.map(g => `<div class="g ${g.same ? 'warn' : ''}">${esc(g.inv)}（${g.n} 張${g.same ? '，有金額相同' : ''}）</div>` + g.rps.map(r => itemHtml({ id: r.id, ntype: r.ntype, dt: r.dt, title: r.title })).join('')).join('') : '<div class="empty">沒有發現重複發票</div>'));
+}
 $('dupb').onclick = async () => {
   if (!live) return;
   const d1 = nd($('d1').value), d2 = nd($('d2').value); say('檢查重複發票中…（約需數秒）'); const my = ++seq;
   try {
-    const gs = await live.dupInvoices(d1, d2, 30); if (my !== seq) return;
-    showPanel(head('重複發票檢查') + `<div class="sub">${d1 || d2 ? '日期區間' : '全部期間'}內，同一個發票號碼出現在 2 張以上有效請款單。分批請款可能正常；<b class="hi">紅字＝其中有金額相同</b>，優先確認。</div>` +
-      (gs.length ? gs.map(g => `<div class="g ${g.same ? 'warn' : ''}">${esc(g.inv)}（${g.n} 張${g.same ? '，有金額相同' : ''}）</div>` + g.rps.map(r => itemHtml({ id: r.id, ntype: r.ntype, dt: r.dt, title: r.title })).join('')).join('') : '<div class="empty">沒有發現重複發票</div>'));
-    say(`重複發票 ${gs.length} 組`);
+    const gs = await live.dupInvoices(d1, d2, 60); if (my !== seq) return;
+    dupG = gs; dupSame = false; dupPanel(); say(`重複發票 ${gs.length} 組`);
   } catch (e) { say('查詢失敗：' + e.message, true); }
 };
 
@@ -364,7 +431,10 @@ $('csv').onclick = async () => {
   if (!text && !(d1 || d2)) { say('請先輸入搜尋條件'); return; }
   say('匯出中（查 ERP 全部符合資料，並展開 請購→採購→進貨→請款→付款）…');
   try {
-    const { rows } = await live.search(text, ty, ex, d1, d2, 0);
+    const MAXX = 20000;   // 手機記憶體有限：最多匯出 2 萬筆（超過會提示，請加條件分批匯出）
+    let { rows } = await live.search(text, ty, ex, d1, d2, 0);
+    let cut = ''; if (rows.length > MAXX) { cut = `（符合 ${rows.length} 筆，只匯出前 ${MAXX} 筆；請縮小條件分批匯出）`; rows = rows.slice(0, MAXX); }
+    say(`查到 ${rows.length} 筆，展開請購→採購→進貨→請款→付款中…（筆數多時要等一下）${cut}`);
     const chains = await live.chainRows(rows), C = ErpLive.CHAIN_COLS;
     const wide = { '品名': 28, '規格': 22, '廠商': 22, '請購大備註': 30, '請購小備註': 30, '採購大備註': 30, '採購小備註': 30, '進貨小備註': 30, '請款摘要': 30, '請款小備註': 30, '符合的搜尋結果': 30 };
     let last = null, shade = false; const sh = chains.map(r => { const k = r['採購單號'] || r['請購單號'] || r['請款單號']; if (k !== last) { shade = !shade; last = k; } return shade; });
@@ -373,8 +443,8 @@ $('csv').onclick = async () => {
       { name: '請採進請款', rows: [C].concat(chains.map(r => C.map(c => r[c] ?? ''))), widths: C.map(c => wide[c] || 14), shade: sh },
       { name: '搜尋結果明細', rows: [['類別', '日期', '單號', '序號', '標題'].concat(keys)].concat(rows.map(r => [r.ntype, r.dt, r.code, r.seq, r.title].concat(keys.map(k => r.meta[k] ?? '')))) },
     ] };
-    say(`請採進請款 ${chains.length} 組、搜尋結果 ${rows.length} 筆，請選擇儲存位置`);
-    Native.saveXlsx(`ERP搜尋_${text.split(/\s+/).join('_') || '日期'}.xlsx`, JSON.stringify(book));
+    say(`請採進請款 ${chains.length} 組、搜尋結果 ${rows.length} 筆${cut}，請選擇儲存位置`, !!cut);
+    Native.saveXlsx(`ERP搜尋_${text.split(/\s+/).join('_') || '日期'}${cut ? '_前2萬筆' : ''}.xlsx`, JSON.stringify(book));
   } catch (e) { say('匯出失敗：' + e.message, true); }
 };
 

@@ -570,7 +570,7 @@ const CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請�
   '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
   '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果'];
 
-async function chainRows(L, recs) {
+async function chainRows(L, recs, pay = true) {
   const gp = new Map(), mpo = new Map();       // K(公司,採購單,序號) → [公司,採購單,序號]
   const hit = new Map(), hitPay = new Map(), loose = [], rpSeed = new Map(), paySeed = [];
   const addTo = (m, k, v) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(v); };
@@ -671,7 +671,7 @@ async function chainRows(L, recs) {
     else rows.push(chainRow('費用(無採購)', [], null, null, null, r, h));
   }
   // ---- 請款 → 付款
-  const pays = await payForRps(L, rows.map(x => x._rp).filter(Boolean));
+  const pays = pay ? await payForRps(L, rows.map(x => x._rp).filter(Boolean)) : new Map();   // 未結清單不需要付款（2026-12-24 加速）
   const out = [], seen = new Set();
   for (const x of rows) {
     const rp = x._rp; delete x._rp;
@@ -760,7 +760,7 @@ Live.prototype.chainRows = function (recs) { return chainRows(this, recs); };
 // ------------------------------------------------------------------ 2026-12-24 新功能（由 src/erp_live.py 移植）
 async function pendingLists(L, recs) {
   const out = { '未採購': [], '未驗收': [], '未請款': [] };
-  for (const r of await chainRows(L, recs)) {
+  for (const r of await chainRows(L, recs, false)) {
     if (r['請購單號'] && !r['採購單號']) out['未採購'].push(r);
     else if (r['採購單號'] && !r['進貨/收驗單號']) out['未驗收'].push(r);
     else if (r['進貨/收驗單號'] && !r['請款單號']) out['未請款'].push(r);
@@ -779,15 +779,24 @@ async function priceHistory(L, item, limit = 60) {
   out.sort((a, b) => a.dt < b.dt ? 1 : a.dt > b.dt ? -1 : 0);
   return out.slice(0, limit);
 }
-async function dupInvoices(L, d1 = '', d2 = '', limit = 30) {
+async function dupInvoices(L, d1 = '', d2 = '', limit = 60) {
+  // 先找出「同發票＋同金額」的組（same，最可疑）排最前面，再依張數，才截 limit 組（v1.12，與 Python 版一致）
   const cond = (d1 ? ` AND H.APPMRD>=${parseInt(d1, 10)}` : '') + (d2 ? ` AND H.APPMRD<=${parseInt(d2, 10)}` : '');
-  let rows = await L.q("SELECT C.APCPCD CP,C.APCFNO INV,COUNT(DISTINCT C.APPMNO) N FROM PRDDTA.APPACP C JOIN PRDDTA.APPAHP H ON H.APCPCD=C.APCPCD AND H.APPMNO=C.APPMNO "
-    + 'WHERE ' + notvoid('H', 'APVVCD') + " AND C.APCFNO<>''" + cond + ' GROUP BY C.APCPCD,C.APCFNO HAVING COUNT(DISTINCT C.APPMNO)>1');
-  rows = rows.sort((a, b) => (parseInt(b.N, 10) - parseInt(a.N, 10)) || (a.INV < b.INV ? -1 : a.INV > b.INV ? 1 : 0)).slice(0, limit);
+  const base = 'FROM PRDDTA.APPACP C JOIN PRDDTA.APPAHP H ON H.APCPCD=C.APCPCD AND H.APPMNO=C.APPMNO WHERE ' + notvoid('H', 'APVVCD') + " AND C.APCFNO<>''" + cond;
+  let rows = await L.q('SELECT C.APCPCD CP,C.APCFNO INV,COUNT(DISTINCT C.APPMNO) N ' + base + ' GROUP BY C.APCPCD,C.APCFNO HAVING COUNT(DISTINCT C.APPMNO)>1');
+  const same = new Set(), seen = new Map(), invs = [...new Set(rows.map(r => r.INV))].sort();   // 同發票＋同金額：只查候選發票明細，在程式裡比（全表多一個分組鍵會讓 DB2 逾時）
+  for (let i = 0; i < invs.length; i += 200) {
+    const part = invs.slice(i, i + 200).map(lit).join(',');
+    for (const r of await L.q('SELECT C.APCPCD CP,C.APCFNO INV,C.APPMNO NO,H.APMTSO AMT ' + base + ` AND C.APCFNO IN (${part})`)) {
+      const k = r.CP + '\u0001' + r.INV + '\u0001' + String(r.AMT).trim(); if (!seen.has(k)) seen.set(k, new Set()); seen.get(k).add(r.NO);
+      if (seen.get(k).size > 1) same.add(r.CP + '\u0001' + r.INV);
+    }
+  }
+  const sm = r => same.has(r.CP + '\u0001' + r.INV);
+  rows = rows.sort((a, b) => (Number(!sm(a)) - Number(!sm(b))) || (parseInt(b.N, 10) - parseInt(a.N, 10)) || (a.INV < b.INV ? -1 : a.INV > b.INV ? 1 : 0)).slice(0, limit);
   const gs = await Promise.all(rows.map(async r => {
     const recs = await L.fetch('請款', [`H.APCPCD=${lit(r.CP)}`, `EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO=${lit(r.INV)})`], 20, null, false);
-    const amts = recs.map(x => x.meta['金額'] || '');
-    return { inv: r.INV, n: parseInt(r.N, 10), rps: recs, same: new Set(amts).size < amts.length };
+    return { inv: r.INV, n: parseInt(r.N, 10), rps: recs, same: sm(r) };
   }));
   return gs.sort((a, b) => (Number(!a.same) - Number(!b.same)) || (b.n - a.n) || (a.inv < b.inv ? -1 : a.inv > b.inv ? 1 : 0));
 }

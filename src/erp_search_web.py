@@ -52,6 +52,7 @@ class Session:
         self.user, self.live, self.error, self.needcred, self.connecting = user, None, '', False, False
         self.status, self.last = '連線 ERP 中…（只讀，不會修改資料）', time.time()
         self.ip, self.since, self.nsearch = '', time.time(), 0
+        self.lastsearch = None   # (條件 key, 結果, 時間)：未結清單重用，不重查
 
     def connect(self, cred=None):
         self.connecting, self.error, self.needcred = True, '', False
@@ -91,7 +92,7 @@ def check_update():
     except Exception: pass
 
 def slim(r):
-    return {'id': r['id'], 'ntype': r['ntype'], 'dt': r['dt'] or '', 'title': r['title']}
+    return {'id': r['id'], 'ntype': r['ntype'], 'dt': r['dt'] or '', 'title': r['title'], 'code': r.get('code', ''), 'seq': str(r.get('seq', '') or '')}
 
 def args_of(qs):
     g = lambda k: (qs.get(k) or [''])[0].strip()
@@ -133,7 +134,11 @@ class H(BaseHTTPRequestHandler):
 
     def _body(self):
         n = int(self.headers.get('Content-Length') or 0)
-        return json.loads(self.rfile.read(min(n, 4096)).decode('utf-8') or '{}')
+        return json.loads(self.rfile.read(min(n, 16384)).decode('utf-8') or '{}')
+
+    def do_HEAD(self):   # 監控工具用 HEAD 探測時回 200（不回內容）
+        if not self._ok_host(): return self._send(403, b'')
+        self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8'); self.send_header('Content-Length', '0'); self.end_headers()
 
     def do_GET(self):
         if not self._ok_host(): return self._send(403, {'error': 'forbidden'})
@@ -157,6 +162,7 @@ class H(BaseHTTPRequestHandler):
                 q, ty, ex, d1, d2, lim = args_of(qs)
                 if not q and not (d1 or d2): return self._send(400, {'error': '請輸入關鍵字或日期區間'})
                 t0 = time.time(); rows, more = L.search(q, ty, ex, d1, d2, lim)
+                S.lastsearch = ((q, ty, ex, d1, d2, lim), rows, time.time())
                 if SERVER: S.nsearch += 1; event(f'搜尋 {S.user}：{len(rows)} 筆，{time.time() - t0:.1f} 秒')
                 return self._send(200, {'rows': [slim(r) for r in rows], 'more': list(more), 'errors': list(getattr(L, 'last_errors', {}) or {}), 'notice': getattr(L, 'notice', ''), 'secs': round(time.time() - t0, 1)})
             if u.path == '/api/detail':
@@ -168,21 +174,23 @@ class H(BaseHTTPRequestHandler):
             if u.path == '/api/pending':     # 未結清單：卡在「未採購／未驗收／未請款」的單（依搜尋結果推算）
                 q, ty, ex, d1, d2, lim = args_of(qs)
                 if not q and not (d1 or d2): return self._send(400, {'error': '請輸入關鍵字或日期區間'})
-                rows, _ = L.search(q, ty, ex, d1, d2, min(lim or 300, 300))
-                keep = ('類型', '請購單號', '請購日期', '請購人', '品名', '採購單號', '採購日期', '廠商', '採購金額', '進貨/收驗單號', '請款單號')
+                ls, t0 = S.lastsearch, time.time()
+                reuse = bool(ls and ls[0] == (q, ty, ex, d1, d2, lim) and (lim == 0 or lim >= 300) and time.time() - ls[2] < 600)   # 條件沒變且上限≥300：重用剛才的結果（與重查相同）
+                rows = ls[1] if reuse else L.search(q, ty, ex, d1, d2, min(lim or 300, 300))[0]
+                keep = ('類型', '請購單號', '請購日期', '請購人', '品名', '採購單號', '採購日期', '廠商', '採購金額', '進貨/收驗單號', '進貨日期', '請款單號')
                 g = L.pending_lists(rows[:300])
-                return self._send(200, {'n': min(len(rows), 300), 'groups': {k: [{c: r[c] for c in keep} for r in v][:200] for k, v in g.items()}})
+                return self._send(200, {'n': min(len(rows), 300), 'reused': reuse, 'secs': round(time.time() - t0, 1), 'groups': {k: [{c: r[c] for c in keep} for r in v][:200] for k, v in g.items()}})
             if u.path == '/api/price':        # 某料號歷次採購單價
                 item = (qs.get('item') or [''])[0].strip()
                 if not item: return self._send(400, {'error': '沒有料號'})
                 return self._send(200, {'rows': L.price_history(item)})
             if u.path == '/api/dup':          # 重複發票請款檢查
-                g = L.dup_invoices(norm_date((qs.get('d1') or [''])[0]), norm_date((qs.get('d2') or [''])[0]), 30)
+                g = L.dup_invoices(norm_date((qs.get('d1') or [''])[0]), norm_date((qs.get('d2') or [''])[0]), 60)
                 return self._send(200, {'groups': [{'inv': x['inv'], 'n': x['n'], 'same': x['same'], 'rps': [slim(r) for r in x['rps']]} for x in g]})
             if u.path == '/api/export':
                 q, ty, ex, d1, d2, _ = args_of(qs)
                 if not q and not (d1 or d2): return self._send(400, {'error': '請先輸入搜尋條件'})
-                rows, _ = L.search(q, ty, ex, d1, d2, EXPORT_MAX)
+                rows, trunc = L.search(q, ty, ex, d1, d2, EXPORT_MAX)
                 fd, path = tempfile.mkstemp(suffix='.xlsx'); os.close(fd)
                 try:
                     export_xlsx(path, L, rows)
@@ -190,7 +198,7 @@ class H(BaseHTTPRequestHandler):
                 finally:
                     try: os.remove(path)
                     except OSError: pass
-                name = f"ERP搜尋_{'_'.join(q.split()) or '日期'}.xlsx"
+                name = f"ERP搜尋_{'_'.join(q.split()) or '日期'}{'_前%d筆' % EXPORT_MAX if trunc else ''}.xlsx"
                 return self._send(200, data, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                                   [('Content-Disposition', f"attachment; filename*=UTF-8''{quote(name)}")])
             return self._send(404, {'error': 'not found'})
@@ -316,7 +324,11 @@ dt{color:#666}dd{margin:0;word-break:break-all}
 .tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}
 .acts{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}h3.g{font-size:14px;margin:14px 0 6px}.pl a,.dl a{display:block;padding:6px 8px;border-bottom:1px solid #8883;text-decoration:none;color:inherit}.warn{color:#c0392b;font-weight:600}
 td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
-@media (max-width:800px){button,input,select{padding:9px 10px}main{flex-direction:column}#left{flex:none;max-height:45vh;border-right:0;border-bottom:1px solid #ddd}#q{width:100%}}
+.adv{display:contents}#tgl{display:none}
+.tl{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin:0 0 10px;font-size:13px}.tl-s{background:#e8eef7;border-radius:8px;padding:3px 8px}.tl-s b{margin-left:5px}.tl-s i{margin-left:5px;font-style:normal;color:#888}.tl-miss{background:#fbe0d6;color:#9a3412}.tl-a{color:#888}
+.psum{background:#faf9f6;border:1px solid #e5e2d8;border-radius:6px;padding:8px 10px;margin:0 0 10px;line-height:1.6}.psum .lo{color:#1d6b34}.psum .hi{color:#c0392b}
+@media (prefers-color-scheme:dark){.tl-s{background:#24344d}.tl-miss{background:#4a2a1d;color:#f4a98a}.psum{background:#181c22;border-color:#2c333d}}
+@media (max-width:800px){button,input,select{padding:9px 10px}main{flex-direction:column}#left{flex:none;max-height:42vh;border-right:0;border-bottom:1px solid #ddd}#q{width:100%}body{height:100dvh}header{padding:8px 10px}header h1{display:none}#tgl{display:inline-block}.adv{display:none;flex-wrap:wrap;gap:8px;width:100%}.adv.open{display:flex}.d{width:42vw}#ex{width:100%}}
 </style></head><body>
 <header>
  <h1>ERP 搜尋 <small>網頁版 v__VER__</small></h1>
@@ -324,6 +336,8 @@ td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
  <select id="type"></select>
  <button id="go" class="pri" disabled>搜尋</button>
  <button id="clr">清除</button>
+ <button id="tgl">條件</button>
+<div class="adv" id="adv">
  <span>日期 <input id="d1" class="d" placeholder="20260101"> ～ <input id="d2" class="d"></span>
  <span>排除 <input id="ex"></span>
  <span>每類最多 <select id="lim"><option>100</option><option selected>300</option><option>1000</option><option>不限</option></select></span>
@@ -335,6 +349,7 @@ td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
  <button id="cred">ERP 帳密</button>
  <button id="out" hidden>登出</button>
  <button id="quit" title="關閉查詢服務">結束</button>
+</div>
 </header>
 <div id="upd"></div>
 <div id="status">連線 ERP 中…</div>
@@ -355,12 +370,36 @@ const $=s=>document.querySelector(s), TYPES=__TYPES__, SERVER=__SERVER__;
 TYPES.forEach(t=>$('#type').add(new Option(t,t)));
 const say=s=>$('#status').textContent=s, esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let seq=0, hist=[], ready=false, cur=null;
+// ---- v1.12 共用小工具（網頁版與手機版相同）：進度時間軸、分享短版、卡了幾天、單價走勢
+const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','庫存異動']],['請款',['請款']],['付款',['付款']]];
+const d8=s=>{const m=String(s||'').replace(/\D/g,'');return m.length===8?new Date(+m.slice(0,4),+m.slice(4,6)-1,+m.slice(6,8)):null};
+const daysSince=s=>{const d=s instanceof Date?s:d8(s);return d?Math.max(0,Math.floor((Date.now()-d.getTime())/864e5)):null};
+function stages(docs){return STG.map(([n,ts])=>{const mine=docs.filter(x=>ts.includes(x.ntype));const ds=mine.map(x=>d8(x.dt)).filter(Boolean).sort((a,b)=>a-b);return {n,d:ds[0]||null,has:mine.length>0,codes:[...new Set(mine.map(x=>x.code).filter(Boolean))]}})}
+function tlHtml(docs){const S=stages(docs),last=S.map(s=>s.has).lastIndexOf(true);if(last<0)return '';
+ const md=d=>d?`${d.getMonth()+1}/${d.getDate()}`:'';let prev=null,h='';
+ S.forEach((s,i)=>{if(i>last)return;
+  if(!s.has){h+=`<span class="tl-s tl-miss">${s.n} 無</span>`;return}
+  const gap=prev&&s.d?Math.round((s.d-prev)/864e5):null;if(s.d)prev=s.d;
+  h+=`${h?'<span class="tl-a">→</span>':''}<span class="tl-s">${s.n}<b>${md(s.d)}</b>${gap!==null?`<i>+${gap}天</i>`:''}</span>`});
+ const nx=S[last+1],ld=S[last].d;
+ if(nx&&ld&&last<3)h+=`<span class="tl-a">→</span><span class="tl-s tl-miss">${nx.n} 尚無（已 ${daysSince(ld)} 天）</span>`;
+ return `<div class="tl">${h}</div>`}
+function shortText(docs){const S=stages(docs),last=S.map(s=>s.has).lastIndexOf(true);if(last<0)return '';
+ const parts=[];S.forEach((s,i)=>{if(i>last)return;parts.push(s.has?`${s.n} ${s.codes.slice(0,3).join('、')}${s.codes.length>3?` 等${s.codes.length}張`:''}`:`（${s.n}：無）`)});
+ if(last<3)parts.push(`（尚無${S[last+1].n}）`);return parts.join(' → ')}
+function sparkSvg(vals){if(vals.length<2)return '';const w=240,h=48,mn=Math.min(...vals),mx=Math.max(...vals),r=mx-mn||1;
+ const pts=vals.map((v,i)=>`${(i*(w-8)/(vals.length-1)+4).toFixed(1)},${(h-6-(v-mn)/r*(h-12)).toFixed(1)}`);
+ return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="max-width:320px;display:block;margin:6px 0"><polyline fill="none" stroke="currentColor" stroke-width="2" points="${pts.join(' ')}"/><circle cx="${pts[pts.length-1].split(',')[0]}" cy="${pts[pts.length-1].split(',')[1]}" r="3.5" fill="currentColor"/></svg>`}
+function priceSummary(rows,fm){const us=rows.filter(r=>r.unit>0);if(!us.length)return '';const u=us.map(r=>r.unit),avg=u.reduce((a,b)=>a+b,0)/u.length,cur=us[0],pre=us[1];
+ const chg=pre?((cur.unit-pre.unit)/pre.unit*100):null;
+ return `<div class="psum"><div>上次：${esc(cur.dt)} ${esc(cur.vendor||cur.code)}　單價 <b>${fm(cur.unit)}</b>${chg!==null?`（比前一次 <b class="${chg>0?'hi':chg<0?'lo':''}">${chg>0?'+':''}${chg.toFixed(1)}%</b>）`:''}</div><div>最低 ${fm(Math.min(...u))}　最高 ${fm(Math.max(...u))}　平均 ${fm(avg)}（${us.length} 筆）</div>${sparkSvg(us.slice().reverse().map(r=>r.unit))}<div class="muted">走勢：左舊 → 右新</div></div>`}
+
 if(SERVER){$('#quit').hidden=true;$('#cred').hidden=true;$('#lcancel').hidden=true;
  $('#lhint').textContent='請用自己登入 ERP 的帳號密碼。只能查你 ERP 帳號權限內的資料；密碼不會存檔；關掉網頁 30 分鐘後自動登出。連續輸錯可能讓 ERP 帳號被鎖，請小心輸入。'}
 else $('#lhint').textContent='輸入自己登入 ERP 的帳密。會用 Windows 加密只存在這台電腦的你的帳號下。';
 function params(){return new URLSearchParams({q:$('#q').value,type:$('#type').value,ex:$('#ex').value,d1:$('#d1').value,d2:$('#d2').value,limit:$('#lim').value})}
 async function api(u){const r=await fetch(u);const j=await r.json();if(r.status===401){ready=false;setReady(false);poll();throw new Error('請重新登入（可能閒置太久自動登出，或被主機管理者登出）')}if(!r.ok)throw new Error(j.error||r.status);return j}
-function setReady(v){ready=v;$('#go').disabled=$('#xls').disabled=$('#pend').disabled=$('#dupb').disabled=$('#wlb').disabled=!v;if(v)checkWatches(true);$('#out').hidden=!(SERVER&&v)}
+function setReady(v){ready=v;$('#go').disabled=$('#xls').disabled=$('#pend').disabled=$('#dupb').disabled=$('#wlb').disabled=!v;if(v)setTimeout(()=>checkWatches(true),6000);$('#out').hidden=!(SERVER&&v)}
 function showLogin(err,user){$('#lerr').textContent=err||'';if(user&&!$('#lu').value)$('#lu').value=user;$('#login').style.display='flex';($('#lu').value?$('#lp'):$('#lu')).focus()}
 async function poll(){let j;try{const r=await fetch('/api/status');j=await r.json()}catch(e){say(SERVER?'連不到查詢主機，請稍後再試或通知管理人':'查詢服務沒有回應（可能已結束，請重新開啟「ERP搜尋網頁版」）');return}
  if(j.update&&!SERVER){$('#upd').style.display='block';$('#upd').innerHTML=`有新版 v${esc(j.update)}：請開「ERP搜尋.exe」（視窗版）按上方「更新到 v${esc(j.update)}」自動更新，或<a href="${esc(j.zip)}">手動下載</a>。`}
@@ -400,7 +439,7 @@ async function show(id,push=true){if(!id)return;const my=++seq;
   if(!j.me){$('#me').textContent='查無此單據（可能已作廢）';return}
   $('#me').dataset.id=id;$('#me').classList.remove('muted');
   cur=j;const itm=j.me.meta['料號']||'';
-  $('#me').innerHTML=`<h2>${esc(j.me.title)} <span class="muted">[${esc(j.me.dt)}]</span></h2><div class="acts"><button id="cp">複製關聯</button><button id="wt" data-id="${esc(j.me.id)}">${isWatched(j.me.id)?'取消追蹤':'加入追蹤'}</button>${itm?`<button id="ph" data-item="${esc(itm)}">歷史單價</button>`:''}</div><dl>`+Object.entries(j.me.meta).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')+'</dl><b>關聯（點一下可跳）</b>';
+  $('#me').innerHTML=`<h2>${esc(j.me.title)} <span class="muted">[${esc(j.me.dt)}]</span></h2><div class="acts"><button id="cp">複製關聯</button><button id="cps">複製短版</button><button id="wt" data-id="${esc(j.me.id)}">${isWatched(j.me.id)?'取消追蹤':'加入追蹤'}</button>${itm?`<button id="ph" data-item="${esc(itm)}">歷史單價</button>`:''}</div>${tlHtml([j.me].concat(j.rels))}<dl>`+Object.entries(j.me.meta).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')+'</dl><b>關聯（點一下可跳）</b>';
   $('#rels').innerHTML=j.rels.map(x=>`<a href="#" data-id="${esc(x.id)}">${esc(x.arrow)} ${esc(x.rel)}：${esc(x.title)}${x.dt?` <span class="muted">[${esc(x.dt)}]</span>`:''}</a>`).join('');
   say(`單據內容與關聯 ${j.rels.length} 筆（${j.secs} 秒，即時 ERP）`)}catch(e){$('#me').textContent=e.message}}
 $('#rows').onclick=e=>{const tr=e.target.closest('tr.r');if(!tr)return;document.querySelectorAll('tr.sel').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel');hist=[];show(tr.dataset.id,false)};
@@ -411,10 +450,10 @@ function isWatched(id){return watches().some(w=>w.id===id)}
 function toggleWatch(j){const a=watches(),id=j.me.id;if(a.some(w=>w.id===id)){saveWatches(a.filter(w=>w.id!==id));return}
  const rels=j.rels.map(x=>x.id);saveWatches([{id,title:j.me.title,rels,seen:rels.slice(),added:Date.now()}].concat(a))}
 let watchNew=0;
-async function checkWatches(silent){const a=watches();if(!a.length)return 0;let n=0;
+async function checkWatches(silent){const a=watches();if(!a.length)return 0;let n=0;const s0=seq;
  for(const w of a.slice(0,20)){try{const j=await api('/api/detail?id='+encodeURIComponent(w.id));if(!j.me)continue;
   w.newRels=j.rels.filter(x=>!w.seen.includes(x.id)).map(x=>({arrow:x.arrow,rel:x.rel,id:x.id,title:x.title}));w.rels=j.rels.map(x=>x.id);w.title=j.me.title;if(w.newRels.length)n++}catch(e){}}
- saveWatches(a);watchNew=n;$('#wlb').textContent=n?`追蹤名單（${n} 筆有新連線）`:'追蹤名單';if(n&&silent)say(`🔔 追蹤名單有 ${n} 筆單據有新連線，按「追蹤名單」看`);return n}
+ saveWatches(a);watchNew=n;$('#wlb').textContent=n?`追蹤名單（${n} 筆有新連線）`:'追蹤名單';if(n&&silent&&seq===s0)say(`🔔 追蹤名單有 ${n} 筆單據有新連線，按「追蹤名單」看`);return n}
 $('#wlb').onclick=async()=>{if(!ready)return;say('檢查追蹤名單中…');await checkWatches(false);const a=watches();
  panel(`<h2>追蹤名單</h2><div class="muted">在單據內容按「加入追蹤」。這裡告知新連上的關聯（例如請購出現採購、驗收、請款）。只在開啟網頁或按這裡時檢查；名單存在這台電腦的瀏覽器。</div>`+
   (a.length?a.map(w=>`<h3 class="g ${w.newRels&&w.newRels.length?'warn':''}"><a href="#" data-wid="${esc(w.id)}">${w.newRels&&w.newRels.length?'🔔 ':''}${esc(w.title)}</a></h3>`+(w.newRels&&w.newRels.length?'<div class="dl">'+w.newRels.map(r=>`<a href="#" data-id="${esc(r.id)}">新：${esc(r.arrow)} ${esc(r.rel)}：${esc(r.title)}</a>`).join('')+'</div>':'<div class="muted">無變化</div>')).join(''):'<p>還沒有追蹤的單據。</p>'));
@@ -424,25 +463,32 @@ function copyText(t){const done=()=>say('已複製，可貼到 LINE 或信件');
  function fb(){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{document.execCommand('copy');done()}catch(e){say('複製失敗，請手動選取')}a.remove()}}
 $('#me').onclick=e=>{const b=e.target.closest('button');
  if(b&&b.id==='cp'&&cur){copyText([cur.me.title+' ['+cur.me.dt+']'].concat(cur.rels.map(x=>`${x.arrow} ${x.rel}：${x.title}`+(x.dt?` [${x.dt}]`:''))).join('\n'));return}
+ if(b&&b.id==='cps'&&cur){copyText(`${cur.me.title.split(' ').slice(0,3).join(' ')}\n`+shortText([cur.me].concat(cur.rels)));return}
+ if(b&&b.id==='oldtg'){pendOld=!pendOld;pendPanel();return}
+ if(b&&b.id==='samtg'){dupSame=!dupSame;dupPanel();return}
  if(b&&b.id==='ph'){priceOf(b.dataset.item);return}
  if(b&&b.id==='wt'&&cur){toggleWatch(cur);b.textContent=isWatched(cur.me.id)?'取消追蹤':'加入追蹤';say(isWatched(cur.me.id)?'已加入追蹤名單，之後有新連線會告知':'已取消追蹤');return}
  const wr=e.target.closest('[data-wid]');if(wr){e.preventDefault();const a=watches(),w=a.find(x=>x.id===wr.dataset.wid);if(w){w.seen=w.rels.slice();saveWatches(a)}show(wr.dataset.wid);return}
  const a=e.target.closest('a');if(a){e.preventDefault();if(a.dataset.id)show(a.dataset.id);else if(a.dataset.q){$('#q').value=a.dataset.q;$('#type').value='全部';search()}}};
 async function priceOf(item){say('查歷史單價中…');try{const j=await api('/api/price?item='+encodeURIComponent(item));
  const us=j.rows.map(r=>r.unit).filter(x=>x>0),lo=Math.min(...us),hi=Math.max(...us),fm=n=>Number(n).toLocaleString('zh-TW',{maximumFractionDigits:2});
- panel(`<h2>料號 ${esc(item)} 歷次採購</h2><div class="muted">單價＝金額÷數量（推算，可能含稅，僅供參考）。綠＝最低、紅＝最高。點單號跳到該單。</div><table><tr><th>日期</th><th>廠商</th><th>數量</th><th>金額</th><th>單價</th></tr>`+
+ panel(`<h2>料號 ${esc(item)} 歷次採購</h2>${priceSummary(j.rows,fm)}<div class="muted">單價＝金額÷數量（推算，可能含稅，未區分幣別，僅供參考）。綠＝最低、紅＝最高。點單號跳到該單。${j.rows.length>=60?'<span class="warn">只列最近 60 筆。</span>':''}</div><table><tr><th>日期</th><th>廠商</th><th>數量</th><th>金額</th><th>單價</th></tr>`+
   j.rows.map(r=>`<tr><td class="dt">${esc(r.dt)}</td><td><a href="#" data-id="${esc(r.id)}">${esc(r.vendor)||esc(r.code)}</a></td><td>${fm(r.qty)}</td><td>${fm(r.amt)}</td><td class="${us.length>1&&r.unit===lo?'low':us.length>1&&r.unit===hi?'high':''}">${fm(r.unit)}</td></tr>`).join('')+'</table>');
  say(`歷次採購 ${j.rows.length} 筆`)}catch(e){say(e.message)}}
+let pendJ=null,pendOld=false,dupJ=null,dupSame=false;
+function pendPanel(){const KD={'未採購':'請購日期','未驗收':'採購日期','未請款':'進貨日期'};let hid=0;
+ const body=Object.entries(pendJ.groups).map(([k,v])=>{const rs=v.map(r=>({r,d:daysSince(r[KD[k]])})).sort((a,b)=>(b.d??-1)-(a.d??-1));const sh=rs.filter(x=>pendOld||x.d===null||x.d<=365);hid+=rs.length-sh.length;
+  return `<h3 class="g">${esc(k)}（${sh.length}${sh.length<rs.length?'／'+rs.length:''}）</h3><div class="pl">`+(sh.length?sh.map(({r,d})=>`<a href="#" data-q="${esc((r['採購單號']||r['請購單號']).replace(/-\d+$/,''))}"><b class="${d>180?'warn':''}">卡 ${d===null?'?':d} 天</b> ${esc(r['採購單號']||r['請購單號'])} ${esc(r['品名'])} ${esc(r['廠商'])} <span class="muted">${esc(r['採購日期']||r['請購日期'])}${r['採購金額']?' $'+esc(r['採購金額']):''}</span></a>`).join(''):'<div class="muted">沒有</div>')+'</div>'}).join('');
+ panel(`<h2>未結清單（看了 ${pendJ.n} 筆搜尋結果）</h2><div class="muted">依搜尋結果推算，不是 ERP 的結案狀態。「卡 N 天」＝從上一關的日期算到今天，由久到近排序。點單號可搜尋該單。</div>`+(hid||pendOld?`<div class="acts"><button id="oldtg">${pendOld?'隱藏超過 1 年的':`顯示超過 1 年的（${hid} 筆）`}</button></div>`:'')+body)}
 $('#pend').onclick=async()=>{if(!ready)return;const p=params();if(!p.get('q').trim()&&!p.get('d1')&&!p.get('d2')){say('請先輸入關鍵字或日期區間，再按「未結清單」');return}
- say('展開流程中…（依目前條件，最多看 300 筆）');try{const j=await api('/api/pending?'+p);
- const link=n=>n?`<a href="#" data-q="${esc(n)}">${esc(n)}</a>`:'';
- panel(`<h2>未結清單（看了 ${j.n} 筆搜尋結果）</h2><div class="muted">依搜尋結果推算，不是 ERP 的結案狀態。點單號可搜尋該單。</div>`+Object.entries(j.groups).map(([k,v])=>`<h3 class="g">${esc(k)}（${v.length}）</h3><div class="pl">`+(v.length?v.map(r=>`<a href="#" data-q="${esc((r['採購單號']||r['請購單號']).replace(/-\d+$/,''))}">${esc(r['採購單號']||r['請購單號'])} ${esc(r['品名'])} ${esc(r['廠商'])} <span class="muted">${esc(r['採購日期']||r['請購日期'])}${r['採購金額']?' $'+esc(r['採購金額']):''}</span></a>`).join(''):'<div class="muted">沒有</div>')+'</div>').join(''));
- say('未結清單完成')}catch(e){say(e.message)}};
-$('#dupb').onclick=async()=>{if(!ready)return;say('檢查重複發票中…（約需數秒）');try{const j=await api('/api/dup?d1='+encodeURIComponent($('#d1').value)+'&d2='+encodeURIComponent($('#d2').value));
- panel(`<h2>重複發票檢查</h2><div class="muted">${$('#d1').value||$('#d2').value?'日期區間':'全部期間'}內，同一個發票號碼出現在 2 張以上有效請款單。分批請款可能正常；<span class="warn">紅字＝其中有金額相同</span>，優先確認。</div>`+
-  (j.groups.length?j.groups.map(g=>`<h3 class="g ${g.same?'warn':''}">${esc(g.inv)}（${g.n} 張${g.same?'，有金額相同':''}）</h3><div class="dl">`+g.rps.map(r=>`<a href="#" data-id="${esc(r.id)}">${esc(r.title)} <span class="muted">[${esc(r.dt)}]</span></a>`).join('')+'</div>').join(''):'<p>沒有發現重複發票。</p>'));
- say(`重複發票 ${j.groups.length} 組`)}catch(e){say(e.message)}};
+ say('展開流程中…（依目前條件，最多看 300 筆）');try{pendJ=await api('/api/pending?'+p);pendOld=false;pendPanel();
+ say('未結清單完成'+(pendJ.secs!==undefined?`（${pendJ.secs} 秒${pendJ.reused?'，用剛才的搜尋結果':''}）`:''))}catch(e){say(e.message)}};
+function dupPanel(){const gs=dupJ.groups.filter(g=>!dupSame||g.same);
+ panel(`<h2>重複發票檢查</h2><div class="muted">${$('#d1').value||$('#d2').value?'日期區間':'全部期間'}內，同一個發票號碼出現在 2 張以上有效請款單。分批請款可能正常；<span class="warn">紅字＝其中有金額相同</span>，優先確認。金額相同的排最前面。${dupJ.groups.length>=60?'<span class="warn">只列前 60 組。</span>':''}</div><div class="acts"><button id="samtg">${dupSame?'顯示全部':'只看金額相同'}</button></div>`+
+  (gs.length?gs.map(g=>`<h3 class="g ${g.same?'warn':''}">${esc(g.inv)}（${g.n} 張${g.same?'，有金額相同':''}）</h3><div class="dl">`+g.rps.map(r=>`<a href="#" data-id="${esc(r.id)}">${esc(r.title)} <span class="muted">[${esc(r.dt)}]</span></a>`).join('')+'</div>').join(''):'<p>沒有發現重複發票。</p>'))}
+$('#dupb').onclick=async()=>{if(!ready)return;say('檢查重複發票中…（約需數秒）');try{dupJ=await api('/api/dup?d1='+encodeURIComponent($('#d1').value)+'&d2='+encodeURIComponent($('#d2').value));dupSame=false;dupPanel();say(`重複發票 ${dupJ.groups.length} 組`)}catch(e){say(e.message)}};
 $('#back').onclick=()=>{const id=hist.pop();$('#back').hidden=!hist.length;show(id,false)};
+$('#tgl').onclick=()=>$('#adv').classList.toggle('open');
 $('#go').onclick=search;
 ['#q','#d1','#d2','#ex'].forEach(s=>$(s).addEventListener('keydown',e=>{if(e.key==='Enter')search()}));
 $('#clr').onclick=()=>{['#q','#d1','#d2','#ex'].forEach(s=>$(s).value='');$('#type').value='全部';$('#rows').innerHTML='';allRows=[];shownN=0;$('#me').className='muted';$('#me').textContent='點左邊一筆看單據內容與關聯';delete $('#me').dataset.id;$('#rels').innerHTML='';hist=[];$('#back').hidden=true;say('已清除');$('#q').focus()};

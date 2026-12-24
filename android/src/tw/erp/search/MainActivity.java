@@ -277,6 +277,9 @@ public class MainActivity extends Activity {
             ex.submit(MainActivity.this::connect);
         }
 
+        /** 強制重連（斷線、休眠後逾時、按「重新連線」）：關掉舊連線池再重開 */
+        @JavascriptInterface public void reconnect() { ex.submit(MainActivity.this::connect); }
+
         @JavascriptInterface public void query(String id, String sql, int max) {
             ex.submit(() -> {
                 boolean ok;
