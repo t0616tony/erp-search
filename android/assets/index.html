@@ -149,7 +149,7 @@ window.Native_done = (id, ok) => {
 };
 const q = (sql, mx = 0) => new Promise((res, rej) => { const id = 'q' + (++qid); pending.set(id, { res, rej }); Native.query(id, sql, mx); });
 
-let lastMsg = '', lastWarn = false, live = null, seq = 0, lastRows = [], curNode = null, panelOpen = false, lastKey = '';   // lastKey＝產生 lastRows 的搜尋條件（未結清單重用，不重查）
+let lastMsg = '', lastWarn = false, live = null, seq = 0, lastRows = [], curNode = null, panelOpen = false, lastKey = '', lastErr = [];   // lastKey＝產生 lastRows 的搜尋條件（未結清單重用，不重查）
 const stack = [];   // 單據內容的瀏覽紀錄（返回鍵用）
 
 window.Native_conn = async (state, msg) => {
@@ -210,14 +210,16 @@ async function search() {
   const my = ++seq, t0 = Date.now(), lim = parseInt($('lim').value, 10);
   say('查詢 ERP 中…');
   try {
-    const { rows, more, notice } = await live.search(text, ty, ex, d1, d2, lim);
+    const { rows, more, notice, errors } = await live.search(text, ty, ex, d1, d2, lim);
     if (my !== seq) return;
     remember(text);
-    lastRows = rows; lastKey = JSON.stringify([text, ty, ex, d1, d2, lim]); shown = 0; listScroll = 0; stack.length = 0; showList();
+    lastRows = rows; lastErr = errors || []; lastKey = errors && errors.length ? '' : JSON.stringify([text, ty, ex, d1, d2, lim]);   // 有類別沒查完時不當成可重用的結果 shown = 0; listScroll = 0; stack.length = 0; showList();
     let msg = `找到 ${rows.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`;
     if (more.length) msg += `；${more.join('、')} 超過上限，只列最新`;
     if (notice) msg += `；⚠ ${notice}`;
-    lastMsg = msg; lastWarn = !!notice; say(msg, !!notice); drawChips();
+    const bad = errors && errors.length ? `；⚠ ${errors.join('、')} 沒有查完（逾時或失敗），結果不完整，不代表沒有資料。請再搜尋一次或縮小條件` : '';
+    msg += bad;
+    lastMsg = msg; lastWarn = !!notice || !!bad; say(msg, lastWarn); drawChips();
   } catch (e) { if (my === seq) say('查詢失敗：' + e.message, true); }
 }
 $('go').onclick = search;
@@ -329,18 +331,19 @@ function toggleWatch(n) {
 let watchNew = 0;
 async function checkWatches(silent) {
   const a = watches(); if (!a.length || !live) return 0;
-  let n = 0; const s0 = seq;
+  let n = 0, fail = 0; const s0 = seq;
   for (const w of a.slice(0, 20)) {
     try {
       const { me, rels } = await live.detail(w.id); if (!me) continue;
       const cur = rels.map(([, , x]) => x.id);
       w.newRels = rels.filter(([, , x]) => !w.seen.includes(x.id)).map(([arrow, rel, x]) => ({ arrow, rel, id: x.id, title: x.title }));
       w.rels = cur; w.title = me.title; n += w.newRels.length ? 1 : 0;
-    } catch (e) { /* 這筆查失敗就跳過，下次再查 */ }
+    } catch (e) { fail++; }   // 這筆查失敗就跳過，下次再查，並提示
   }
   saveWatches(a); watchNew = n;
   $('wlb').textContent = n ? `追蹤名單（${n} 筆有新連線）` : '追蹤名單';
   if (n && silent && seq === s0 && !$('status').className) say(`🔔 追蹤名單有 ${n} 筆單據有新連線，按「條件 → 追蹤名單」看`, false);
+  if (fail && !silent) say(`⚠ 追蹤名單有 ${fail} 筆這次沒查成功，沒有新連線的結論不完整，請稍後再按一次`, true);
   return n;
 }
 $('wlb').onclick = async () => {
@@ -401,12 +404,12 @@ $('pend').onclick = async () => {
   try {
     // 條件沒變、且剛才搜尋的上限 ≥300（或不限）時，直接用畫面上的結果，不重查 ERP（省下整段搜尋時間；結果與重查相同）
     const lim = parseInt($('lim').value, 10), same = lastKey && lastKey === JSON.stringify([text, ty, ex, d1, d2, lim]) && (lim === 0 || lim >= 300);
-    let rows;
-    if (same) { rows = lastRows; say(`用剛才的 ${Math.min(rows.length, 300)} 筆結果，展開請購→採購→驗收→請款中…`); }
-    else { say('搜尋中…（條件有變或上限較小，需重新查詢）'); rows = (await live.search(text, ty, ex, d1, d2, 300)).rows; if (my !== seq) return; say(`找到 ${rows.length} 筆，展開請購→採購→驗收→請款中…`); }
+    let rows, errs = [];
+    if (same) { errs = lastErr; rows = lastRows; say(`用剛才的 ${Math.min(rows.length, 300)} 筆結果，展開請購→採購→驗收→請款中…`); }
+    else { say('搜尋中…（條件有變或上限較小，需重新查詢）'); { const rs = await live.search(text, ty, ex, d1, d2, 300); rows = rs.rows; errs = rs.errors || []; } if (my !== seq) return; say(`找到 ${rows.length} 筆，展開請購→採購→驗收→請款中…`); }
     const g = await live.pendingLists(rows.slice(0, 300)); if (my !== seq) return;
     pendG = g; pendN = Math.min(rows.length, 300); pendOld = false; pendPanel();
-    say(`未結清單完成（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`);
+    say(`未結清單完成（${((Date.now() - t0) / 1000).toFixed(1)} 秒）` + (errs.length ? `；⚠ ${errs.join('、')} 沒有查完，這份清單不完整，不代表沒有未結單據` : ''), !!errs.length);
   } catch (e) { say('查詢失敗：' + e.message, true); }
 };
 function dupPanel() {
@@ -432,7 +435,8 @@ $('csv').onclick = async () => {
   say('匯出中（查 ERP 全部符合資料，並展開 請購→採購→進貨→請款→付款）…');
   try {
     const MAXX = 20000;   // 手機記憶體有限：最多匯出 2 萬筆（超過會提示，請加條件分批匯出）
-    let { rows } = await live.search(text, ty, ex, d1, d2, 0);
+    let { rows, errors } = await live.search(text, ty, ex, d1, d2, 0);
+    if (errors && errors.length) { say(`匯出中止：${errors.join('、')} 查詢失敗（逾時或連線問題），匯出的檔案會缺資料。請稍後再試，或縮小條件`, true); return; }
     let cut = ''; if (rows.length > MAXX) { cut = `（符合 ${rows.length} 筆，只匯出前 ${MAXX} 筆；請縮小條件分批匯出）`; rows = rows.slice(0, MAXX); }
     say(`查到 ${rows.length} 筆，展開請購→採購→進貨→請款→付款中…（筆數多時要等一下）${cut}`);
     const chains = await live.chainRows(rows), C = ErpLive.CHAIN_COLS;

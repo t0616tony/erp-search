@@ -275,26 +275,76 @@ class Live {
     return rmk ? this.attachRmk(t, recs) : recs;
   }
 
+  // 有排除字：不讓 ERP 算 NOT（加了 NOT，請購／收驗會從幾秒變成逾時）。ERP 只查「不排除」的條件，
+  // 用原本就取回的欄位在手機上過濾（邏輯同 kwCond 的比對）；每類筆數上限在過濾後才算，不夠就加大抓取筆數，超過 2 萬才退回 NOT 查詢。
+  async excMatcher(t, w, cols, a2e) {
+    const d = T[t], code = isCode(w), W = w.toUpperCase();
+    const likeC = d.like || [], prefC = code ? (d.pref || []) : [];
+    const sets = [];
+    for (const [kind, col] of d.codes || []) {
+      if (kind === 'item' && code && col.startsWith('D.IMTHPD')) continue;
+      const st = new Set(this.m.codes[kind](w)); if (st.size) sets.push([col, st]);
+    }
+    const docs = new Set(), lines = new Set();
+    if (RMK[t]) {
+      const dd = RMK[t], fls = dd[7], csq = dd[8][2];
+      for (const [fl, cp, no, sq] of await this.rmkTableHits(dd[0], w)) {
+        if (fls.length && !fls.includes(fl)) continue;
+        if (!csq || sq === '0' || sq === '') docs.add(K(cp, no)); else lines.add(K(cp, no, sq));
+      }
+    }
+    return x => {
+      const g = c => x.raw[a2e[c]] ?? '';
+      if (code) { for (const c of likeC.concat(prefC)) if (g(c).startsWith(W)) return true; }
+      else for (const c of likeC) if (g(c).includes(w)) return true;
+      for (const [c, st] of sets) if (st.has(g(c))) return true;
+      const cp = x.raw.CP || '', no = x.code, sq = String(x.seq).trim();
+      return docs.has(K(cp, no)) || lines.has(K(cp, no, sq));
+    };
+  }
+  async fetchExcl(t, words, ex, d1, d2, lim) {
+    const d = T[t], base = await this.where(t, words, [], d1, d2);
+    if (base === null) return [];
+    const cols = [...new Set([...(d.like || []), ...(d.pref || []), ...(d.codes || []).map(c => c[1])])];
+    const a2e = {}; for (const p of d.sel.split(',')) { const q = p.trim(), i = q.lastIndexOf(' '); a2e[q.slice(0, i)] = q.slice(i + 1); }
+    const fallback = async () => { const c = await this.where(t, words, ex, d1, d2); return c === null ? [] : this.fetch(t, c, lim); };
+    if (!cols.every(c => a2e[c] !== undefined)) return fallback();
+    const ms = []; for (const w of ex) ms.push(await this.excMatcher(t, w, cols, a2e));
+    let k = lim ? Math.max(lim * 3, 600) : 0, recs0, keep;
+    for (;;) {
+      recs0 = await this.fetch(t, base, k, null, false);
+      keep = recs0.filter(x => !ms.some(f => f(x)));
+      if (!lim || keep.length >= lim || recs0.length < k) break;
+      if (k >= 20000) return fallback();
+      k = Math.min(k * 4, 20000);
+    }
+    return this.attachRmk(t, lim ? keep.slice(0, lim) : keep);
+  }
+
   // ---------------- 搜尋：回傳 {rows, more}；limit=0 不限
   async search(text, ntype = '全部', excl = '', d1 = '', d2 = '', limit = 300) {
     const words = text.split(/\s+/).filter(Boolean), ex = excl.split(/\s+/).filter(Boolean);
     const types = ntype === '全部' ? ALL_TYPES : [ntype];
     this._rmk = new Map();
     const lim = limit ? limit + 1 : 0;
+    const errors = [];
     const one = async t => {
-      if (T[t]) {
-        if (!words.length && !(d1 || d2)) return [];
-        const c = await this.where(t, words, ex, d1, d2);
-        return c === null ? [] : this.fetch(t, c, lim);
-      }
-      return this.masterSearch(t, words, ex);
+      try {
+        if (T[t]) {
+          if (!words.length && !(d1 || d2)) return [];
+          if (ex.length && !T[t].exists) return await this.fetchExcl(t, words, ex, d1, d2, lim);
+          const c = await this.where(t, words, ex, d1, d2);
+          return c === null ? [] : await this.fetch(t, c, lim);
+        }
+        return this.masterSearch(t, words, ex);
+      } catch (e) { errors.push(t); return []; }   // 某一類查失敗不影響其他類，但要讓使用者知道這類沒查完
     };
     const res = await Promise.all(types.map(one));
     let out = []; const more = [];
     types.forEach((t, i) => { let rows = res[i]; if (lim && rows.length > limit) { more.push(t); rows = rows.slice(0, limit); } out = out.concat(rows); });
     out.sort((a, b) => (b.dt || '').localeCompare(a.dt || ''));
     const notice = TRUNC.length ? '關鍵字比對到的代號超過 2 萬個，結果可能不完整，請加更精確的字' : ''; TRUNC.length = 0;
-    return { rows: out, more, notice };
+    return { rows: out, more, notice, errors };
   }
 
   masterSearch(t, words, ex) {
