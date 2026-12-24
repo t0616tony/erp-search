@@ -48,6 +48,21 @@ h3{font-size:14px;color:var(--sub);margin:14px 2px 8px;font-weight:600}
 .box input{width:100%}
 .box .why{color:var(--warn);font-size:14px}
 .box .row{justify-content:flex-end;margin-top:14px}
+
+/* 2026-12-24 介面優化：類別色標、常用搜尋、操作列、點擊面積 */
+.btn,input,select{min-height:42px}
+.tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}
+@media (prefers-color-scheme:dark){.tag.t-請購,.tag.t-物料請購{background:#1f3556;color:#9cc3ff}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#1d3a28;color:#8fd9a5}.tag.t-收驗,.tag.t-庫存異動{background:#463a14;color:#f0d27a}.tag.t-請款,.tag.t-付款{background:#4a2a1d;color:#f4a98a}}
+#chips{display:none;gap:6px;overflow-x:auto;padding:2px 0 0;margin-top:8px;-webkit-overflow-scrolling:touch}
+#chips.on{display:flex}
+.chip{flex:none;border:1px solid var(--line);border-radius:16px;padding:4px 12px;background:var(--bg);color:var(--fg);font-size:14px;max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acts{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}
+.acts .btn{flex:1}
+.g{font-size:15px;margin:16px 2px 6px;font-weight:700}.g.warn{color:var(--warn)}
+.sub{font-size:13px;color:var(--sub);margin:0 2px 8px}
+.lo{color:#1d6b34;font-weight:700}.hi{color:var(--warn);font-weight:700}
+.item .ttl{line-height:1.5}
+main{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
 </style>
 </head>
 <body>
@@ -62,9 +77,12 @@ h3{font-size:14px;color:var(--sub);margin:14px 2px 8px;font-weight:600}
     <button class="btn ghost" id="tgl">條件</button>
     <button class="btn ghost" id="acct" title="ERP 帳密">⚙</button>
   </div>
+  <div id="chips"></div>
   <div id="more">
     <div class="row"><input id="d1" type="date" aria-label="開始日期"><span>～</span><input id="d2" type="date" aria-label="結束日期"></div>
     <div class="row"><input id="ex" placeholder="排除的字" autocomplete="off"><button class="btn ghost" id="csv">匯出 Excel</button><button class="btn ghost" id="clr">清除</button></div>
+    <div class="row"><button class="btn ghost" id="wlb" style="flex:1">追蹤名單</button></div>
+    <div class="row"><button class="btn ghost" id="pend" style="flex:1">未結清單</button><button class="btn ghost" id="dupb" style="flex:1">重複發票</button></div>
     <div class="row"><button class="btn ghost" id="updchk">檢查更新</button><span id="ver" style="color:#888;font-size:13px;align-self:center"></span></div>
   </div>
   <div id="updbar" style="display:none;background:#ffd966;color:#000;padding:8px 10px;border-radius:8px;margin:6px 0;font-weight:bold"></div>
@@ -102,7 +120,7 @@ window.Native_done = (id, ok) => {
 };
 const q = (sql, mx = 0) => new Promise((res, rej) => { const id = 'q' + (++qid); pending.set(id, { res, rej }); Native.query(id, sql, mx); });
 
-let live = null, seq = 0, lastRows = [];
+let live = null, seq = 0, lastRows = [], curNode = null, panelOpen = false;
 const stack = [];   // 單據內容的瀏覽紀錄（返回鍵用）
 
 window.Native_conn = async (state, msg) => {
@@ -113,6 +131,7 @@ window.Native_conn = async (state, msg) => {
     live = await ErpLive.Live.create(q, s => say(s));
     $('go').disabled = false;
     say('已連線 ERP（即時、唯讀）。可輸入多個關鍵字，用空白分隔');
+    checkWatches(true);
   } catch (e) { say('載入主檔失敗：' + e.message, true); }
 };
 
@@ -149,31 +168,58 @@ async function search() {
   const my = ++seq, t0 = Date.now(), lim = parseInt($('lim').value, 10);
   say('查詢 ERP 中…');
   try {
-    const { rows, more } = await live.search(text, ty, ex, d1, d2, lim);
+    const { rows, more, notice } = await live.search(text, ty, ex, d1, d2, lim);
     if (my !== seq) return;
-    lastRows = rows; stack.length = 0; showList();
+    remember(text);
+    lastRows = rows; shown = 0; listScroll = 0; stack.length = 0; showList();
     let msg = `找到 ${rows.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`;
     if (more.length) msg += `；${more.join('、')} 超過上限，只列最新`;
-    say(msg);
+    if (notice) msg += `；⚠ ${notice}`;
+    say(msg, !!notice);
   } catch (e) { if (my === seq) say('查詢失敗：' + e.message, true); }
 }
 $('go').onclick = search;
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
 $('ex').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
-$('clr').onclick = () => { for (const id of ['q', 'd1', 'd2', 'ex']) $(id).value = ''; $('ty').value = '全部'; lastRows = []; stack.length = 0; showList(); say('已清除'); };
+$('clr').onclick = () => { for (const id of ['q', 'd1', 'd2', 'ex']) $(id).value = ''; $('ty').value = '全部'; lastRows = []; shown = 0; stack.length = 0; showList(); say('已清除'); };
 
 function itemHtml(r, extra = '') {
-  return `<div class="item" data-id="${esc(r.id)}"><div class="top">${extra}<span class="tag">${esc(r.ntype)}</span><span>${esc(r.dt)}</span></div><div class="ttl">${esc(r.title)}</div></div>`;
+  return `<div class="item" data-id="${esc(r.id)}"><div class="top">${extra}<span class="tag t-${esc(r.ntype)}">${esc(r.ntype)}</span><span>${esc(r.dt)}</span></div><div class="ttl">${esc(r.title)}</div></div>`;
 }
+const PAGE = 50; let shown = 0, io = null;   // 滑到底自動載入更多：資料已在記憶體，只是分批畫出來，長清單不卡
+function sentinel() { return shown < lastRows.length ? `<div id="sent" class="empty">往下滑載入更多（已顯示 ${shown} / ${lastRows.length}）</div>` : (lastRows.length > PAGE ? `<div class="empty">已顯示全部 ${lastRows.length} 筆</div>` : ''); }
+function moreRows() {
+  if (shown >= lastRows.length || $('list').style.display === 'none') return;
+  const s = $('sent'); if (s) s.remove();
+  const next = lastRows.slice(shown, shown + PAGE); shown += next.length;
+  $('list').insertAdjacentHTML('beforeend', next.map(r => itemHtml(r)).join('') + sentinel());
+  watchSent();
+}
+function watchSent() {
+  if (io) io.disconnect();
+  const s = $('sent'); if (!s) return;
+  if (!('IntersectionObserver' in window)) { s.onclick = moreRows; return; }
+  io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) moreRows(); }, { rootMargin: '300px' });
+  io.observe(s);
+}
+window.addEventListener('scroll', () => { const s = $('sent'); if (s && s.getBoundingClientRect().top < innerHeight + 300) moreRows(); }, { passive: true });   // IntersectionObserver 之外的保險
 function showList() {
-  $('detail').style.display = 'none'; $('list').style.display = '';
-  $('list').innerHTML = lastRows.length ? lastRows.map(r => itemHtml(r)).join('') : '<div class="empty">輸入關鍵字後按「搜尋」</div>';
+  panelOpen = false; $('detail').style.display = 'none'; $('list').style.display = '';
+  if (!shown) shown = Math.min(PAGE, lastRows.length);
+  $('list').innerHTML = lastRows.length ? lastRows.slice(0, shown).map(r => itemHtml(r)).join('') + sentinel() : '<div class="empty">輸入關鍵字後按「搜尋」</div>';
+  watchSent();
   window.scrollTo(0, listScroll);
 }
 let listScroll = 0;
 $('list').addEventListener('click', e => { const it = e.target.closest('.item'); if (it && it.dataset.id) { listScroll = window.scrollY; openNode(it.dataset.id, true); } });
 $('detail').addEventListener('click', e => {
   if (e.target.id === 'back') { goBack(); return; }
+  const b = e.target.closest('button');
+  if (b && b.id === 'cp' && curNode) { copyText([`${curNode.me.title} [${curNode.me.dt}]`].concat(curNode.rels.map(([a, rel, x]) => `${a} ${rel}：${x.title}` + (x.dt ? ` [${x.dt}]` : ''))).join('\n')); return; }
+  if (b && b.id === 'ph') { priceOf(b.dataset.item); return; }
+  if (b && b.id === 'wt' && curNode) { toggleWatch(curNode); b.textContent = isWatched(curNode.me.id) ? '取消追蹤' : '加入追蹤'; say(isWatched(curNode.me.id) ? '已加入追蹤名單，之後有新連線會告知' : '已取消追蹤'); return; }
+  const wr = e.target.closest('[data-wid]'); if (wr) { const w = watches().find(x => x.id === wr.dataset.wid); if (w) { w.seen = w.rels.slice(); saveWatches(watches().map(x => x.id === w.id ? w : x)); } openNode(wr.dataset.wid, true); return; }
+  const qa = e.target.closest('[data-q]'); if (qa) { $('q').value = qa.dataset.q; $('ty').value = '全部'; panelOpen = false; stack.length = 0; search(); return; }
   const it = e.target.closest('.item'); if (it && it.dataset.id) openNode(it.dataset.id, true);
 });
 
@@ -181,6 +227,7 @@ $('detail').addEventListener('click', e => {
 async function openNode(id, push) {
   if (!live || !id) return;
   if (push) stack.push(id);
+  panelOpen = false;
   const my = ++seq, t0 = Date.now();
   $('list').style.display = 'none'; $('detail').style.display = 'block';
   $('detail').innerHTML = '<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>查詢 ERP 中…</h2></div>';
@@ -192,19 +239,121 @@ async function openNode(id, push) {
     const meta = Object.entries(me.meta).filter(([, v]) => v).map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
     $('detail').innerHTML = `<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>${esc(me.ntype)} ${esc(me.code)}${me.seq ? '-' + esc(me.seq) : ''}</h2></div>` +
       `<div class="item" style="cursor:default"><div class="top"><span class="tag">${esc(me.ntype)}</span><span>${esc(me.dt)}</span></div><div class="ttl">${esc(me.title)}</div></div>` +
+      `<div class="acts"><button class="btn ghost" id="cp">複製關聯</button><button class="btn ghost" id="wt" data-id="${esc(me.id)}">${isWatched(me.id) ? '取消追蹤' : '加入追蹤'}</button>${me.meta['料號'] ? `<button class="btn ghost" id="ph" data-item="${esc(me.meta['料號'])}">歷史單價</button>` : ''}</div>` +
       (meta ? `<table>${meta}</table>` : '') +
       `<h3>關聯（${rels.length}）點一下可跳過去</h3>` +
       (rels.length ? rels.map(([a, rel, x]) => itemHtml(x, `<span>${esc(a)} ${esc(rel)}</span>`)).join('') : '<div class="empty">沒有關聯資料</div>');
+    curNode = { me, rels };
     say(`單據內容與關聯 ${rels.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`);
   } catch (e) { if (my === seq) say('查詢失敗：' + e.message, true); }
 }
 // Android 返回鍵：回上一張單據 → 回搜尋結果 → 離開程式（回傳 false）
 window.goBack = () => {
   if ($('dlg').classList.contains('on')) { $('dlg').classList.remove('on'); return true; }
+  if (panelOpen) { panelOpen = false; seq++; if (stack.length) openNode(stack[stack.length - 1], false); else showList(); return true; }
   if (!stack.length) return false;
   stack.pop(); seq++;
   if (stack.length) openNode(stack[stack.length - 1], false); else showList();
   return true;
+};
+
+// ---------------- 常用搜尋（最近 12 筆，存在這支手機）
+const RK = 'erp_recent';
+const recent = () => { try { return JSON.parse(localStorage.getItem(RK) || '[]'); } catch (e) { return []; } };
+function remember(t) { t = (t || '').trim(); if (!t) return; try { localStorage.setItem(RK, JSON.stringify([t].concat(recent().filter(x => x !== t)).slice(0, 12))); } catch (e) {} drawChips(); }
+function drawChips() { const r = recent(); $('chips').className = r.length ? 'on' : ''; $('chips').innerHTML = r.map(t => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join(''); }
+$('chips').addEventListener('click', e => { const c = e.target.closest('.chip'); if (c) { $('q').value = c.dataset.t; search(); } });
+drawChips();
+
+// ---------------- 追蹤名單：加入單據後，每次開啟／連線 ERP 會檢查有沒有「新連上的關聯」（例如請購多了採購、驗收、請款）
+// 只在打開 App 時檢查（手機不在背景連 ERP）。名單存在這支手機。
+const WK = 'erp_watch';
+const watches = () => { try { return JSON.parse(localStorage.getItem(WK) || '[]'); } catch (e) { return []; } };
+const saveWatches = a => { try { localStorage.setItem(WK, JSON.stringify(a.slice(0, 30))); } catch (e) {} };
+const isWatched = id => watches().some(w => w.id === id);
+function toggleWatch(n) {
+  const a = watches(), id = n.me.id;
+  if (a.some(w => w.id === id)) { saveWatches(a.filter(w => w.id !== id)); return; }
+  const rels = n.rels.map(([, , x]) => x.id);
+  saveWatches([{ id, title: n.me.title, rels, seen: rels.slice(), added: Date.now() }].concat(a));
+}
+let watchNew = 0;
+async function checkWatches(silent) {
+  const a = watches(); if (!a.length || !live) return 0;
+  let n = 0;
+  for (const w of a.slice(0, 20)) {
+    try {
+      const { me, rels } = await live.detail(w.id); if (!me) continue;
+      const cur = rels.map(([, , x]) => x.id);
+      w.newRels = rels.filter(([, , x]) => !w.seen.includes(x.id)).map(([arrow, rel, x]) => ({ arrow, rel, id: x.id, title: x.title }));
+      w.rels = cur; w.title = me.title; n += w.newRels.length ? 1 : 0;
+    } catch (e) { /* 這筆查失敗就跳過，下次再查 */ }
+  }
+  saveWatches(a); watchNew = n;
+  $('wlb').textContent = n ? `追蹤名單（${n} 筆有新連線）` : '追蹤名單';
+  if (n && silent) say(`🔔 追蹤名單有 ${n} 筆單據有新連線，按「條件 → 追蹤名單」看`, false);
+  return n;
+}
+$('wlb').onclick = async () => {
+  if (!live) return;
+  say('檢查追蹤名單中…'); const my = ++seq;
+  await checkWatches(false); if (my !== seq) return;
+  const a = watches();
+  showPanel(head('追蹤名單') + `<div class="sub">在單據內容頁按「加入追蹤」。這裡會告知新連上的關聯（例如請購出現採購、驗收、請款）。只在打開 App 或按這裡時檢查。點一筆會看內容並標為已讀。</div>` +
+    (a.length ? a.map(w => `<div class="item" data-wid="${esc(w.id)}"><div class="top"><span class="tag t-${esc(w.id.startsWith('REQ') ? '請購' : w.id.startsWith('PO') ? '採購' : w.id.startsWith('RECV') ? '收驗' : w.id.startsWith('RPV') ? '請款' : '')}">${w.newRels && w.newRels.length ? '🔔 有新連線' : '無變化'}</span><span>${w.rels.length} 筆關聯</span></div><div class="ttl">${esc(w.title)}</div>` +
+      (w.newRels && w.newRels.length ? '<div class="sub" style="margin:6px 0 0"><b class="hi">新：</b>' + w.newRels.map(r => esc(r.arrow + ' ' + r.rel + '：' + r.title.slice(0, 40))).join('<br>') + '</div>' : '') + '</div>').join('') : '<div class="empty">還沒有追蹤的單據</div>'));
+  say(watchNew ? `${watchNew} 筆有新連線` : '追蹤名單沒有新連線');
+};
+
+// ---------------- 複製、面板（未結清單／歷史單價／重複發票）
+function copyText(t) {
+  const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;top:0;opacity:0'; document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.parentNode.removeChild(ta);
+  if (ok) { say('已複製，可貼到 LINE 或信件'); return; }
+  const done = () => say('已複製，可貼到 LINE 或信件');
+  const manual = () => { showPanel(head('複製關聯') + `<div class="sub">自動複製沒成功。請按住下面文字框 → 全選 → 複製。</div><textarea id="cptxt" rows="14" style="width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:10px">${esc(t)}</textarea>`); const x = $('cptxt'); x.focus(); x.select(); say('請手動複製', true); };
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, manual); else manual();
+}
+function showPanel(html) {
+  panelOpen = true; $('list').style.display = 'none'; $('detail').style.display = 'block';
+  $('detail').innerHTML = html; window.scrollTo(0, 0);
+}
+const head = t => `<div class="dhead"><button class="btn ghost" id="back">← 返回</button><h2>${esc(t)}</h2></div>`;
+const fm = n => Number(n).toLocaleString('zh-TW', { maximumFractionDigits: 2 });
+async function priceOf(item) {
+  say('查歷史單價中…'); const my = ++seq;
+  try {
+    const rows = await live.priceHistory(item); if (my !== seq) return;
+    const us = rows.map(r => r.unit).filter(x => x > 0), lo = Math.min(...us), hi = Math.max(...us);
+    showPanel(head(`料號 ${item} 歷次採購`) + `<div class="sub">單價＝金額÷數量（推算，可能含稅，僅供參考）。綠＝最低、紅＝最高，點一筆看該單。</div>` +
+      (rows.length ? rows.map(r => `<div class="item" data-id="${esc(r.id)}"><div class="top"><span class="tag t-${esc(r.ntype)}">${esc(r.ntype)}</span><span>${esc(r.dt)}</span><b style="margin-left:auto" class="${us.length > 1 && r.unit === lo ? 'lo' : us.length > 1 && r.unit === hi ? 'hi' : ''}">單價 ${fm(r.unit)}</b></div><div class="ttl">${esc(r.vendor || r.code)}　數量 ${fm(r.qty)}　金額 ${fm(r.amt)}</div></div>`).join('') : '<div class="empty">沒有採購紀錄</div>'));
+    say(`歷次採購 ${rows.length} 筆`);
+  } catch (e) { say('查詢失敗：' + e.message, true); }
+}
+$('pend').onclick = async () => {
+  if (!live) return;
+  const [text, ty, ex, d1, d2] = args();
+  if (!text && !(d1 || d2)) { say('請先輸入關鍵字或日期區間，再按「未結清單」'); return; }
+  say('展開流程中…（依目前條件，最多看 300 筆）'); const my = ++seq; $('q').blur();
+  try {
+    const { rows } = await live.search(text, ty, ex, d1, d2, 300);
+    const g = await live.pendingLists(rows.slice(0, 300)); if (my !== seq) return;
+    showPanel(head('未結清單') + `<div class="sub">看了 ${Math.min(rows.length, 300)} 筆搜尋結果。依搜尋結果推算，不是 ERP 的結案狀態；點一筆搜尋該單。</div>` +
+      Object.entries(g).map(([k, v]) => `<div class="g">${esc(k)}（${v.length}）</div>` + (v.length ? v.slice(0, 200).map(r => { const no = r['採購單號'] || r['請購單號'];
+        return `<div class="item" data-q="${esc(no.replace(/-\d+$/, ''))}"><div class="top"><span>${esc(r['採購日期'] || r['請購日期'])}</span>${r['採購金額'] ? `<span style="margin-left:auto">$${esc(fm(r['採購金額']))}</span>` : ''}</div><div class="ttl">${esc(no)} ${esc(r['品名'])}${r['廠商'] ? '　' + esc(r['廠商']) : ''}</div></div>`; }).join('') : '<div class="sub">沒有</div>')).join(''));
+    say('未結清單完成');
+  } catch (e) { say('查詢失敗：' + e.message, true); }
+};
+$('dupb').onclick = async () => {
+  if (!live) return;
+  const d1 = nd($('d1').value), d2 = nd($('d2').value); say('檢查重複發票中…（約需數秒）'); const my = ++seq;
+  try {
+    const gs = await live.dupInvoices(d1, d2, 30); if (my !== seq) return;
+    showPanel(head('重複發票檢查') + `<div class="sub">${d1 || d2 ? '日期區間' : '全部期間'}內，同一個發票號碼出現在 2 張以上有效請款單。分批請款可能正常；<b class="hi">紅字＝其中有金額相同</b>，優先確認。</div>` +
+      (gs.length ? gs.map(g => `<div class="g ${g.same ? 'warn' : ''}">${esc(g.inv)}（${g.n} 張${g.same ? '，有金額相同' : ''}）</div>` + g.rps.map(r => itemHtml({ id: r.id, ntype: r.ntype, dt: r.dt, title: r.title })).join('')).join('') : '<div class="empty">沒有發現重複發票</div>'));
+    say(`重複發票 ${gs.length} 組`);
+  } catch (e) { say('查詢失敗：' + e.message, true); }
 };
 
 // ---------------- 匯出 Excel（目前條件的全部資料，不受上限）：第 1 頁 請購→採購→進貨→請款→付款 一組一列、第 2 頁 搜尋結果明細

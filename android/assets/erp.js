@@ -11,7 +11,13 @@ const isCode = w => /^[A-Za-z0-9\-./]+$/.test(w);
 const num = s => { s = String(s).trim(); return /^\d+(\.\d+)?$/.test(s) ? s : lit(s); };
 const uniqSorted = a => [...new Set(a)].sort();
 const K = (...a) => a.join('\u0001');
-const inlist = (col, codes, cap = 1000) => { codes = codes.slice(0, cap); return codes.length ? `${col} IN (${codes.map(lit).join(',')})` : ''; };
+const TRUNC = [];   // 代號超過上限被截掉時記一筆，search() 結尾提示（2026-12-24）
+const inlist = (col, codes, cap = 20000, step = 1000) => {   // 超過 step 個分成多組 OR，不再截斷（2026-12-24）
+  if (codes.length > cap) TRUNC.push(col); codes = codes.slice(0, cap);
+  if (!codes.length) return '';
+  const ps = []; for (let i = 0; i < codes.length; i += step) ps.push(`${col} IN (${codes.slice(i, i + step).map(lit).join(',')})`);
+  return ps.length === 1 ? ps[0] : '(' + ps.join(' OR ') + ')';
+};
 const withSq = (no, sq) => no + (no ? `-${sq}` : '');
 
 // ------------------------------------------------------------------ 主檔快取
@@ -157,7 +163,7 @@ class Live {
       const pre = "'" + w.toUpperCase().replace(/'/g, "''").replace(/!/g, '!!').replace(/%/g, '!%').replace(/_/g, '!_') + "%'";
       for (const c of (d.like || []).concat(d.pref || [])) parts.push(`${c} LIKE ${pre}${ESC}`);
       for (const [col, sub] of d.exists || []) {
-        const ks = (await this.q(sub.replace('{v}', pre + ESC) + ' FETCH FIRST 1000 ROWS ONLY')).map(r => r.K);
+        const ks = (await this.q(sub.replace('{v}', pre + ESC) + ' FETCH FIRST 20000 ROWS ONLY')).map(r => r.K);
         const c = inlist(col, ks); if (c) parts.push(c);
       }
     } else {
@@ -287,7 +293,8 @@ class Live {
     let out = []; const more = [];
     types.forEach((t, i) => { let rows = res[i]; if (lim && rows.length > limit) { more.push(t); rows = rows.slice(0, limit); } out = out.concat(rows); });
     out.sort((a, b) => (b.dt || '').localeCompare(a.dt || ''));
-    return { rows: out, more };
+    const notice = TRUNC.length ? '關鍵字比對到的代號超過 2 萬個，結果可能不完整，請加更精確的字' : ''; TRUNC.length = 0;
+    return { rows: out, more, notice };
   }
 
   masterSearch(t, words, ex) {
@@ -303,7 +310,7 @@ class Live {
       const seen = new Set();
       for (const d of m.deptCc.values()) if (!seen.has(d.k) && ok(`${d.k} ${d.nm} ${d.ab}`)) { seen.add(d.k); res.push(this.node('DEPT', d.k)); }
     }
-    return res.slice(0, 500);
+    return res.slice(0, 5000);
   }
 
   // ---------------- 記錄 → 標題/內容
@@ -749,6 +756,44 @@ function chainRow(kind, reqs, po, pokey, rc, rp, hits) {
   };
 }
 Live.prototype.chainRows = function (recs) { return chainRows(this, recs); };
+
+// ------------------------------------------------------------------ 2026-12-24 新功能（由 src/erp_live.py 移植）
+async function pendingLists(L, recs) {
+  const out = { '未採購': [], '未驗收': [], '未請款': [] };
+  for (const r of await chainRows(L, recs)) {
+    if (r['請購單號'] && !r['採購單號']) out['未採購'].push(r);
+    else if (r['採購單號'] && !r['進貨/收驗單號']) out['未驗收'].push(r);
+    else if (r['進貨/收驗單號'] && !r['請款單號']) out['未請款'].push(r);
+  }
+  return out;
+}
+const fnum = v => { const x = parseFloat(String(v ?? '').replace(/,/g, '').trim() || '0'); return isNaN(x) ? 0 : x; };
+async function priceHistory(L, item, limit = 60) {
+  const out = [];
+  for (const [t, col] of [['採購', 'D.PRITMN'], ['物料採購', 'D.POITEM']]) {
+    for (const x of await L.fetch(t, [`${col}=${lit(item)}`], limit, null, false)) {
+      const q = fnum(x.raw.QTY), a = fnum(x.raw.AMT);
+      out.push({ dt: x.dt || '', ntype: t, code: x.code, seq: String(x.seq), vendor: x.meta['廠商'] || '', qty: q, amt: a, unit: q ? Math.round(a / q * 100) / 100 : 0, id: x.id });
+    }
+  }
+  out.sort((a, b) => a.dt < b.dt ? 1 : a.dt > b.dt ? -1 : 0);
+  return out.slice(0, limit);
+}
+async function dupInvoices(L, d1 = '', d2 = '', limit = 30) {
+  const cond = (d1 ? ` AND H.APPMRD>=${parseInt(d1, 10)}` : '') + (d2 ? ` AND H.APPMRD<=${parseInt(d2, 10)}` : '');
+  let rows = await L.q("SELECT C.APCPCD CP,C.APCFNO INV,COUNT(DISTINCT C.APPMNO) N FROM PRDDTA.APPACP C JOIN PRDDTA.APPAHP H ON H.APCPCD=C.APCPCD AND H.APPMNO=C.APPMNO "
+    + 'WHERE ' + notvoid('H', 'APVVCD') + " AND C.APCFNO<>''" + cond + ' GROUP BY C.APCPCD,C.APCFNO HAVING COUNT(DISTINCT C.APPMNO)>1');
+  rows = rows.sort((a, b) => (parseInt(b.N, 10) - parseInt(a.N, 10)) || (a.INV < b.INV ? -1 : a.INV > b.INV ? 1 : 0)).slice(0, limit);
+  const gs = await Promise.all(rows.map(async r => {
+    const recs = await L.fetch('請款', [`H.APCPCD=${lit(r.CP)}`, `EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO=${lit(r.INV)})`], 20, null, false);
+    const amts = recs.map(x => x.meta['金額'] || '');
+    return { inv: r.INV, n: parseInt(r.N, 10), rps: recs, same: new Set(amts).size < amts.length };
+  }));
+  return gs.sort((a, b) => (Number(!a.same) - Number(!b.same)) || (b.n - a.n) || (a.inv < b.inv ? -1 : a.inv > b.inv ? 1 : 0));
+}
+Live.prototype.pendingLists = function (recs) { return pendingLists(this, recs); };
+Live.prototype.priceHistory = function (item, limit) { return priceHistory(this, item, limit); };
+Live.prototype.dupInvoices = function (d1, d2, limit) { return dupInvoices(this, d1, d2, limit); };
 
 const api = { Live, ALL_TYPES, DOC_TYPES, ymd, CHAIN_COLS };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ErpLive = api;

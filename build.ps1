@@ -35,3 +35,5 @@ Copy-Item (Join-Path $here 'src\ERP搜尋網頁版.cmd') $app
 $zip = Join-Path $dist 'ERP搜尋.zip'
 Compress-Archive -Path $app -DestinationPath $zip -Force
 '{0:N1} MB  {1}' -f ((Get-Item $zip).Length / 1MB), $zip
+# 發版時把這個 .sha256 一起傳（資產名 ERP-search.zip.sha256），電腦版自動更新會驗證
+(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() | Set-Content -Encoding ascii "$zip.sha256"

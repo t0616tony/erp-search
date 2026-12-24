@@ -89,9 +89,15 @@ class Masters:
     def item_codes(self, w):  return self._m(w, ((k, f"{v[0]} {v[1]}") for k, v in self.item.items()))
     def mv_codes(self, w):    return sorted({k[0] for k, v in self.mv.items() if w in v})
 
-def inlist(col, codes, cap=1000):
+TRUNC = []   # 比對的代號超過上限被截掉時記一筆，search() 結尾提示「結果可能不完整」（2026-12-24）
+
+def inlist(col, codes, cap=20000, step=1000):
+    """col IN (...)；超過 step 個就分成多組 OR（DB2 單一 IN 不宜太長），不再截斷；極端超過 cap 才截並記 TRUNC。"""
+    if len(codes) > cap: TRUNC.append(col)
     codes = codes[:cap]
-    return f"{col} IN ({','.join(lit(c) for c in codes)})" if codes else ''
+    if not codes: return ''
+    ps = [f"{col} IN ({','.join(lit(c) for c in codes[i:i + step])})" for i in range(0, len(codes), step)]
+    return ps[0] if len(ps) == 1 else '(' + ' OR '.join(ps) + ')'
 
 # ------------------------------------------------------------------ 各類別定義
 # key: 節點前綴；sel: 欄位；frm: FROM＋固定條件；dt: 日期欄；like: %比對% 欄；pref: 只做前綴比對的欄（大表）；
@@ -223,7 +229,7 @@ class Live:
         self._erps_lock = threading.Lock()
         self.ex = ThreadPoolExecutor(max(workers * 3, 12))   # 工作數 > 連線數：本機比對與等 ERP 可以重疊
         self.ex2 = ThreadPoolExecutor(8)                     # 給 _search_cached 內部平行用，避免與外層搶同一池而卡住
-        self.last_errors = {}
+        self.last_errors, self.notice = {}, ''
         say('載入主檔（廠商/員工/部門/倉庫/品名）…')
         self.m = Masters(self.q, self.ex)
         self._rmk, self._rmk_at, self._rmk_lock = {}, 0, threading.Lock()
@@ -265,7 +271,7 @@ class Live:
             pre = "'" + w.upper().replace("'", "''").replace('!', '!!').replace('%', '!%').replace('_', '!_') + "%'"
             for c in d.get('like', []) + d.get('pref', []): parts.append(f"{c} LIKE {pre}{ESC}")
             for col, sub in d.get('exists', []):   # 先查子表拿到單號清單再 IN（OR 裡放子查詢 DB2 會變很慢）
-                ks = [r['K'] for r in self.q(sub.format(v=pre + ESC) + ' FETCH FIRST 1000 ROWS ONLY')]
+                ks = [r['K'] for r in self.q(sub.format(v=pre + ESC) + ' FETCH FIRST 20000 ROWS ONLY')]
                 c = inlist(col, ks)
                 if c: parts.append(c)
         else:
@@ -468,7 +474,7 @@ class Live:
         if code:
             pre = "'" + W.replace("'", "''").replace('!', '!!').replace('%', '!%').replace('_', '!_') + "%'"
             for col, sub in d.get('exists', []):
-                ex_keys |= {r['K'] for r in self.q(sub.format(v=pre + ESC) + ' FETCH FIRST 1000 ROWS ONLY')}
+                ex_keys |= {r['K'] for r in self.q(sub.format(v=pre + ESC) + ' FETCH FIRST 20000 ROWS ONLY')}
         docs, lines = set(), set()
         if t in RMK:
             csq = RMK[t][8][2]
@@ -560,6 +566,7 @@ class Live:
             if lim and len(rows) > limit: more[t] = True; rows = rows[:limit]
             out += rows
         out.sort(key=lambda r: r['dt'] or '', reverse=True)
+        self.notice = '關鍵字比對到的代號超過 2 萬個，結果可能不完整，請加更精確的字' if TRUNC else ''; TRUNC.clear()
         self.last_errors = errors
         return out, more
 
@@ -583,7 +590,7 @@ class Live:
             seen = set()
             for (cp, k), (nm, ab) in m.dept_cc.items():
                 if k not in seen and ok(f"{k} {nm} {ab}"): seen.add(k); res.append(self.node('DEPT', k))
-        return res[:500]
+        return res[:5000]
 
     # ---------------- 記錄 → 標題/內容
     def rec(self, t, r):
@@ -1055,6 +1062,48 @@ def _row(kind, reqs, po, pokey, rc, rp, hits):
     }
 
 Live.chain_rows = _chain_rows
+
+# ------------------------------------------------------------------ 2026-12-24 新功能（手機版 erp.js 同步）
+def pending_lists(L, recs):
+    """未結清單：把搜尋結果展開成流程後，找出卡在哪一關的列（依搜尋結果推算，非 ERP 結案狀態）。"""
+    out = {'未採購': [], '未驗收': [], '未請款': []}
+    for r in L.chain_rows(recs):
+        if r['請購單號'] and not r['採購單號']: out['未採購'].append(r)
+        elif r['採購單號'] and not r['進貨/收驗單號']: out['未驗收'].append(r)
+        elif r['進貨/收驗單號'] and not r['請款單號']: out['未請款'].append(r)
+    return out
+
+def _f(v):
+    try: return float(str(v).replace(',', '').strip() or 0)
+    except ValueError: return 0.0
+
+def price_history(L, item, limit=60):
+    """某料號歷次採購（事務＋物料）：日期、廠商、數量、金額、推算單價（金額÷數量，可能含稅，僅供參考）。"""
+    out = []
+    for t, col in (('採購', 'D.PRITMN'), ('物料採購', 'D.POITEM')):
+        for x in L.fetch(t, [f"{col}={lit(item)}"], limit, rmk=False):
+            raw = x['raw']; q, a = _f(raw.get('QTY')), _f(raw.get('AMT'))
+            out.append({'dt': x['dt'] or '', 'ntype': t, 'code': x['code'], 'seq': str(x['seq']), 'vendor': x['meta'].get('廠商', ''),
+                        'qty': q, 'amt': a, 'unit': round(a / q, 2) if q else 0, 'id': x['id']})
+    out.sort(key=lambda r: r['dt'], reverse=True)
+    return out[:limit]
+
+def dup_invoices(L, d1='', d2='', limit=30):
+    """同一張發票號碼出現在兩張以上有效請款單（分批請款可能正常，僅提示人工確認）。回傳 [{inv, n, rps:[請款記錄]}]。"""
+    cond = ''.join([f" AND H.APPMRD>={int(d1)}" if d1 else '', f" AND H.APPMRD<={int(d2)}" if d2 else ''])
+    rows = L.q("SELECT C.APCPCD CP,C.APCFNO INV,COUNT(DISTINCT C.APPMNO) N FROM PRDDTA.APPACP C JOIN PRDDTA.APPAHP H ON H.APCPCD=C.APCPCD AND H.APPMNO=C.APPMNO "
+               "WHERE " + NOTVOID.format(a='H', c='APVVCD') + " AND C.APCFNO<>''" + cond +
+               " GROUP BY C.APCPCD,C.APCFNO HAVING COUNT(DISTINCT C.APPMNO)>1")   # 不加 ORDER BY：DB2 會估算逾時（SQL0666）
+    rows = sorted(rows, key=lambda r: (-int(r['N']), r['INV']))[:int(limit)]
+    def one(r):
+        recs = L.fetch('請款', [f"H.APCPCD={lit(r['CP'])}", f"EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO={lit(r['INV'])})"], 20, rmk=False)
+        amts = [x['meta'].get('金額', '') for x in recs]
+        return {'inv': r['INV'], 'n': int(r['N']), 'rps': recs, 'same': len(set(amts)) < len(amts)}   # same＝其中有請款金額相同（最可疑）
+    return sorted(L.ex.map(one, rows), key=lambda g: (not g['same'], -g['n'], g['inv']))
+
+Live.pending_lists = pending_lists
+Live.price_history = price_history
+Live.dup_invoices = dup_invoices
 
 def export_xlsx(path, L, recs):
     """Excel：第一頁「請採進請款」一組一列；第二頁「搜尋結果明細」各類別原始欄位。"""

@@ -2,12 +2,13 @@
 # 自動更新（電腦版）：到 GitHub 看最新版，有新版就下載 ERP-search.zip、關閉程式、覆蓋程式資料夾、重新開啟。
 # - 不用 GitHub API（公司同一個對外 IP，每小時只有 60 次額度），改讀 releases/latest 轉址後的網址拿版本號。
 # - 帳密存在 %APPDATA%\ERP搜尋\cred.dat，不在程式資料夾，更新不會動到。
-import os, re, sys, subprocess, tempfile, urllib.request, zipfile, shutil
+import os, re, sys, subprocess, tempfile, urllib.request, urllib.error, zipfile, shutil, hashlib
 
-APP_VERSION = '1.10'
+APP_VERSION = '1.11'
 REPO = 't0616tony/erp-search'
 LATEST_URL = f'https://github.com/{REPO}/releases/latest'
 ZIP_URL = f'https://github.com/{REPO}/releases/latest/download/ERP-search.zip'
+SHA_URL = ZIP_URL + '.sha256'   # 發版時一起上傳的 SHA-256 驗證碼（見 build.ps1）；有就必須相符
 UA = {'User-Agent': 'erp-search-updater'}
 
 def vtuple(v):
@@ -52,6 +53,19 @@ def download_and_install(progress=lambda s: None):
             if not b: break
             f.write(b); got += len(b)
             if total: progress(f'下載新版中… {got * 100 // total}%（{got / 1048576:.1f}/{total / 1048576:.1f} MB）')
+    progress('驗證檔案…')
+    want = None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(SHA_URL, headers=UA), timeout=15) as r:
+            m = re.search(r'\b[0-9a-fA-F]{64}\b', r.read(4096).decode('ascii', 'ignore'))
+            want = m.group(0).lower() if m else None
+    except urllib.error.HTTPError as e:
+        if e.code != 404: raise                 # 沒有驗證碼（舊版發布）→ 略過；其他錯誤不更新
+    if want:
+        h = hashlib.sha256()
+        with open(zpath, 'rb') as f:
+            for b in iter(lambda: f.read(1 << 20), b''): h.update(b)
+        if h.hexdigest() != want: raise RuntimeError('新版檔案驗證失敗（SHA-256 不符），已取消更新，請通知管理者')
     progress('解壓縮中…')
     new = os.path.join(work, 'new')
     with zipfile.ZipFile(zpath) as z:
