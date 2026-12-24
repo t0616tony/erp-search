@@ -11,7 +11,7 @@ from erp_client import NeedCred, LoginFailed, save_cred, clear_cred, load_cred
 
 TYPES = ['全部'] + ALL_TYPES
 TAG_BG = {'請購': '#eaf1fd', '物料請購': '#eaf1fd', '採購': '#e8f6ea', '物料採購': '#e8f6ea', '採購變更': '#e8f6ea',
-          '收驗': '#fff6dc', '採購入庫': '#fff6dc', '庫存異動': '#fff6dc', '請款': '#fdebe4', '付款': '#fdebe4'}   # 類別底色（與網頁版、手機版的色標一致）
+          '收驗': '#fff6dc', '採購入庫': '#fff6dc', '庫存異動': '#fff6dc', '請款': '#fdebe4', '付款': '#fdebe4', '資產取得': '#efeaf9', '資產卡': '#efeaf9'}   # 類別底色（與網頁版、手機版的色標一致）
 LIMITS = ['100', '300', '1000', '不限']
 
 def norm_date(s):

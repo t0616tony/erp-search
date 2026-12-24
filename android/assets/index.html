@@ -51,8 +51,8 @@ h3{font-size:14px;color:var(--sub);margin:14px 2px 8px;font-weight:600}
 
 /* 2026-12-24 介面優化：類別色標、常用搜尋、操作列、點擊面積 */
 .btn,input,select{min-height:42px}
-.tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}
-@media (prefers-color-scheme:dark){.tag.t-請購,.tag.t-物料請購{background:#1f3556;color:#9cc3ff}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#1d3a28;color:#8fd9a5}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#463a14;color:#f0d27a}.tag.t-請款,.tag.t-付款{background:#4a2a1d;color:#f4a98a}}
+.tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}.tag.t-資產取得,.tag.t-資產卡{background:#e6e0f5;color:#4b3a8f}
+@media (prefers-color-scheme:dark){.tag.t-請購,.tag.t-物料請購{background:#1f3556;color:#9cc3ff}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#1d3a28;color:#8fd9a5}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#463a14;color:#f0d27a}.tag.t-請款,.tag.t-付款{background:#4a2a1d;color:#f4a98a}.tag.t-資產取得,.tag.t-資產卡{background:#2f2750;color:#c3b5f2}}
 #chips{display:none;gap:6px;overflow-x:auto;padding:2px 0 0;margin-top:8px;-webkit-overflow-scrolling:touch}
 #chips.on{display:flex}
 .chip{flex:none;border:1px solid var(--line);border-radius:16px;padding:4px 12px;background:var(--bg);color:var(--fg);font-size:14px;max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -114,7 +114,7 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 const say = (s, err) => { $('status').textContent = s; $('status').className = err ? 'err' : ''; };
 const hasNative = typeof Native !== 'undefined';
 // ---- v1.12 共用小工具（網頁版與手機版相同）：進度時間軸、分享短版、卡了幾天、單價走勢
-const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','採購入庫','庫存異動']],['請款',['請款']],['付款',['付款']]];
+const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','採購入庫','庫存異動']],['請款',['請款']],['付款',['付款']],['資產',['資產取得','資產卡']]];
 const d8=s=>{const m=String(s||'').replace(/\D/g,'');return m.length===8?new Date(+m.slice(0,4),+m.slice(4,6)-1,+m.slice(6,8)):null};
 const daysSince=s=>{const d=s instanceof Date?s:d8(s);return d?Math.max(0,Math.floor((Date.now()-d.getTime())/864e5)):null};
 function stages(docs){return STG.map(([n,ts])=>{const mine=docs.filter(x=>ts.includes(x.ntype));const ds=mine.map(x=>d8(x.dt)).filter(Boolean).sort((a,b)=>a-b);return {n,d:ds[0]||null,has:mine.length>0,codes:[...new Set(mine.map(x=>x.code).filter(Boolean))]}})}
@@ -352,7 +352,7 @@ $('wlb').onclick = async () => {
   await checkWatches(false); if (my !== seq) return;
   const a = watches();
   showPanel(head('追蹤名單') + `<div class="sub">在單據內容頁按「加入追蹤」。這裡會告知新連上的關聯（例如請購出現採購、驗收、請款）。只在打開 App 或按這裡時檢查。點一筆會看內容並標為已讀。</div>` +
-    (a.length ? a.map(w => `<div class="item" data-wid="${esc(w.id)}"><div class="top"><span class="tag t-${esc(w.id.startsWith('REQ') ? '請購' : w.id.startsWith('PO') ? '採購' : w.id.startsWith('RECV') ? '收驗' : w.id.startsWith('RPV') ? '請款' : '')}">${w.newRels && w.newRels.length ? '🔔 有新連線' : '無變化'}</span><span>${w.rels.length} 筆關聯</span></div><div class="ttl">${esc(w.title)}</div>` +
+    (a.length ? a.map(w => `<div class="item" data-wid="${esc(w.id)}"><div class="top"><span class="tag t-${esc(w.id.startsWith('REQ') ? '請購' : w.id.startsWith('PO') ? '採購' : w.id.startsWith('RECV') ? '收驗' : w.id.startsWith('RPV') ? '請款' : w.id.startsWith('PAY') ? '付款' : w.id.startsWith('FAG') ? '資產取得' : w.id.startsWith('FAC') ? '資產卡' : '')}">${w.newRels && w.newRels.length ? '🔔 有新連線' : '無變化'}</span><span>${w.rels.length} 筆關聯</span></div><div class="ttl">${esc(w.title)}</div>` +
       (w.newRels && w.newRels.length ? '<div class="sub" style="margin:6px 0 0"><b class="hi">新：</b>' + w.newRels.map(r => esc(r.arrow + ' ' + r.rel + '：' + r.title.slice(0, 40))).join('<br>') + '</div>' : '') + '</div>').join('') : '<div class="empty">還沒有追蹤的單據</div>'));
   say(watchNew ? `${watchNew} 筆有新連線` : '追蹤名單沒有新連線');
 };

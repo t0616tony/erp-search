@@ -122,13 +122,24 @@ const T0 = {
     like: [], pref: ['H.APPYNO', 'H.APVONO'],
     exists: [['H.APPYNO', 'SELECT DISTINCT P.APPYNO K FROM PRDDTA.APPYDP P WHERE P.APNTNO LIKE {v}']],
     codes: [['party', 'H.APOBCD'], ['dept', 'H.APDEPT']] },
+ // 固定資產（2026-12-24，同 erp_live.py）：取得單 FAGETP → 資產卡 FAASMP；兩者都記請款單號 FAPLNO，經由請款往前連
+ '資產取得': { key: 'FAG', dt: 'D.FAPUDT',
+    sel: "D.FACPCD CP,D.FAGTNO NO,'' SQ,D.FAPUDT DT,D.FAASCN DSC,D.FASSPC SPC,D.FAPUQT QTY,D.FAPUCS AMT,D.FASUPL VD,D.FAIVNO INV,D.FAPLNO RP,D.FAASNF A1,D.FAASNT A2,D.FAVONO VO,D.FARMTX RMK",
+    frm: 'PRDDTA.FAGETP D WHERE 1=1',
+    like: ['D.FAGTNO', 'D.FAASCN', 'D.FASSPC', 'D.FAIVNO', 'D.FAPLNO', 'D.FARMTX'],
+    codes: [['party', 'D.FASUPL']] },
+ '資產卡': { key: 'FAC', dt: 'D.FAPUDT',
+    sel: "D.FACPCD CP,D.FAASNO NO,'' SQ,D.FAPUDT DT,D.FAASCN DSC,D.FASSPC SPC,D.FAPUCS AMT,D.FASUPL VD,D.FAIVNO INV,D.FAPLNO RP,D.FAGTNO GT,D.FAMGDE DP,D.FAKEPR KP,D.FAASST ST,D.FASNNO SN,D.FASMDN MD,D.FAVONO VO,D.FARMTX RMK",
+    frm: 'PRDDTA.FAASMP D WHERE 1=1',
+    like: ['D.FAASNO', 'D.FAASCN', 'D.FASSPC', 'D.FASMDN', 'D.FASNNO', 'D.FAIVNO', 'D.FAPLNO', 'D.FAGTNO', 'D.FARMTX'],
+    codes: [['party', 'D.FASUPL'], ['dept', 'D.FAMGDE'], ['emp', 'D.FAKEPR']] },
  '庫存異動': { key: 'IM', dt: 'D.IMTHDT',
     sel: 'D.IMCPCD CP,D.IMPLCD PL,D.IMTHNO NO,D.IMTHSQ SQ,D.IMTHDT DT,D.IMTHTX TX,D.IMTHTY TY,D.IMTHPD ITM,D.IMTHWH WH,D.IMTHDM DP,D.IMTHPO PO,D.IMTHPL POSQ,D.IMTSNO SNO,D.IMTHDN DN,D.IMTHUQ QTY',
     frm: 'PRDDTA.IMITHP D WHERE 1=1',
     like: [], pref: ['D.IMTHNO', 'D.IMTHPO', 'D.IMTHPD'],
     codes: [['item', 'D.IMTHPD'], ['dept', 'D.IMTHDM'], ['wh', 'D.IMTHWH'], ['mv', 'D.IMTHTX']] },
 };
-const DOC_TYPES = ['請購', '物料請購', '採購', '物料採購', '採購變更', '收驗', '庫存異動', '請款', '付款'];   // 依流程排序
+const DOC_TYPES = ['請購', '物料請購', '採購', '物料採購', '採購變更', '收驗', '庫存異動', '請款', '付款', '資產取得', '資產卡'];   // 依流程排序
 const T = {}; for (const k of DOC_TYPES) T[k] = T0[k];
 // 2026-12-24 採購入庫：物料採購的入庫存在 IMITHP（FB 採購入庫確認＝類型 33，退回 GA＝41；21 接收、31 檢驗入庫），用 IMTHPO/IMTHPL 對回採購單。
 // 查詢仍走「庫存異動」規格，rec() 依類型與採購單把它標成 ntype『採購入庫』（單號 id 不變）。
@@ -440,6 +451,16 @@ class Live {
       else title = `庫存異動 ${no}-${sq} ${desc} 料號 ${r.ITM} ${inm} 倉 ${m.whname(r.WH)}` + (dn ? ` 部門 ${dn}` : '');
       meta = { ...(kind ? { '入庫性質': kind } : {}), '異動': desc, '料號': r.ITM, '品名': inm, '倉庫': m.whname(r.WH), '數量': r.QTY,
         '來源採購單': po, '交運單': r.DN, '送退貨單': r.SNO, '部門': dn, '部門代號': r.DP, '廠別': r.PL, '公司別': cp };
+    } else if (t === '資產取得') {
+      title = `資產取得 ${no} ${r.DSC} 金額 ${r.AMT} 數量 ${r.QTY} / 供應商 ${m.pname(r.VD)}(${r.VD}) 請款 ${r.RP}`;
+      meta = { '資產名稱': r.DSC, '規格': r.SPC, '取得數量': r.QTY, '取得原價': r.AMT, '供應商': m.pfull(r.VD), '供應商代號': r.VD,
+        '發票': r.INV, '請款單': r.RP, '資產編號範圍': r.A1 ? `${r.A1}～${r.A2}` : '', '傳票號碼': r.VO, '備註': r.RMK, '公司別': cp };
+    } else if (t === '資產卡') {
+      const dn = m.dname(cp, r.DP);
+      title = `資產卡 ${no} ${r.DSC} 取得 ${r.GT} 原價 ${r.AMT} / 保管人 ${m.ename(r.KP) || r.KP}` + (dn ? ` 部門 ${dn}` : '');
+      meta = { '資產名稱': r.DSC, '規格': r.SPC, '型號': r.MD, '製造序號': r.SN, '取得原價': r.AMT, '供應商': m.pfull(r.VD), '供應商代號': r.VD,
+        '發票': r.INV, '請款單': r.RP, '取得單': r.GT, '管理部門': dn, '管理部門代號': r.DP, '保管人': m.ename(r.KP) || r.KP,
+        '資產狀態': r.ST, '傳票號碼': r.VO, '備註': r.RMK, '公司別': cp };
     }
     return { id: nid, ntype: nt, dt, code: no, seq: sq, title, meta, raw: r };
   }
@@ -483,13 +504,13 @@ class Live {
       const code = p[1], me = this.node(kind, code); seen.add(me.id); const v = lit(code);
       const cols = {
         PARTY: [['物料請購', 'D.PORLSV'], ['採購', 'D.PRPOVD'], ['物料採購', 'D.POPOVD'], ['採購變更', 'L.POPOVD'], ['收驗', 'H.PRVEND'],
-                ['請款', `H.APOBNO=${v} OR H.APPOVD`], ['付款', 'H.APOBCD']],
+                ['請款', `H.APOBNO=${v} OR H.APPOVD`], ['付款', 'H.APOBCD'], ['資產取得', 'D.FASUPL'], ['資產卡', 'D.FASUPL']],
         ITEM: [['請購', 'D.PRITMN'], ['物料請購', 'D.PORLIT'], ['採購', 'D.PRITMN'], ['物料採購', 'D.POITEM'], ['採購變更', 'L.POITEM'],
                ['收驗', 'D.PRITMN'], ['庫存異動', 'D.IMTHPD']],
         WH: [['物料請購', 'D.PORLWH'], ['物料採購', 'D.POPOWH'], ['收驗', 'D.PRWHSC'], ['庫存異動', 'D.IMTHWH']],
-        EMP: [['請購', 'D.PRPRUR'], ['物料請購', 'D.PORHRQ'], ['物料採購', 'D.POBUYR'], ['收驗', 'H.PRRIUR'], ['請款', 'H.APPMRU']],
+        EMP: [['請購', 'D.PRPRUR'], ['物料請購', 'D.PORHRQ'], ['物料採購', 'D.POBUYR'], ['收驗', 'H.PRRIUR'], ['請款', 'H.APPMRU'], ['資產卡', 'D.FAKEPR']],
         DEPT: [['請購', 'D.PRRHDP'], ['物料請購', 'H.PORDPT'], ['採購', 'D.PRRQDP'], ['物料採購', 'D.POPDPT'],
-               ['請款', 'H.APMDPT'], ['付款', 'H.APDEPT'], ['庫存異動', 'D.IMTHDM']],
+               ['請款', 'H.APMDPT'], ['付款', 'H.APDEPT'], ['庫存異動', 'D.IMTHDM'], ['資產卡', 'D.FAMGDE']],
       }[kind];
       await runJobs(cols.map(([t, c]) => ['←', `${t}(最新30)`, t, [`(${c}=${v})`], 30]));
       return { me, rels };
@@ -509,7 +530,8 @@ class Live {
       const [cp, no, sq] = p.slice(1, 4).concat(['', '', '']).slice(0, 3);
       const cno = { '請購': ['D.PRCPCD', 'D.PRPRNO', 'D.PRPRSQ'], '物料請購': ['D.POCPCD', 'D.POPRNO', 'D.PORLSQ'],
         '採購': ['D.PRCPCD', 'D.PRPONO', 'D.PRPOSQ'], '物料採購': ['D.POCPCD', 'D.POPONO', 'D.POPSEQ'],
-        '收驗': ['D.PRCPCD', 'D.PRITNO', 'D.PRITSQ'], '請款': ['H.APCPCD', 'H.APPMNO', null], '付款': ['H.APCPCD', 'H.APPYNO', null] }[t];
+        '收驗': ['D.PRCPCD', 'D.PRITNO', 'D.PRITSQ'], '請款': ['H.APCPCD', 'H.APPMNO', null], '付款': ['H.APCPCD', 'H.APPYNO', null],
+        '資產取得': ['D.FACPCD', 'D.FAGTNO', null], '資產卡': ['D.FACPCD', 'D.FAASNO', null] }[t];
       const c = [`${cno[0]}=${lit(cp)}`, `${cno[1]}=${lit(no)}`].concat(cno[2] ? [`${cno[2]}=${num(sq)}`] : []);
       recs = await this.fetch(t, c, 1);
     }
@@ -521,6 +543,22 @@ class Live {
       if (po.startsWith('GP')) jobs.push([arrow, rel, '採購', [`D.PRCPCD=${L}`, `D.PRPONO=${lit(po)}`, `D.PRPOSQ=${num(posq || 0)}`], 5]);
       else jobs.push([arrow, rel, '物料採購', [`D.POCPCD=${L}`, `D.POPONO=${lit(po)}`, `D.POPSEQ=${num(posq || 0)}`], 5]);
     };
+    const srcJobs = async rpnos => {   // 請款單們的來源單據（請款明細 APPADP）→ 找收驗 GI／採購入庫的 jobs；回傳 [jobs, gi, 預付沖銷 rp, 是否完全無來源]
+      const src = await this.q(`SELECT DISTINCT APTSNC,APPLCD,APTSXC,APTSNO,APTSNL FROM PRDDTA.APPADP WHERE APCPCD=${L} AND ${inlist('APPMNO', rpnos)} AND APTSNO<>'' FETCH FIRST 300 ROWS ONLY`);
+      const gi = src.filter(s => s.APTSNO.startsWith('GI'));
+      const rp = src.filter(s => s.APTSNO.startsWith('RP'));
+      const im = src.filter(s => s.APTSXC && !gi.includes(s) && !rp.includes(s));
+      const sj = [];
+      if (gi.length) sj.push(['←', '來源收驗', '收驗', [`D.PRCPCD=${L}`, '(' + gi.slice(0, 100).map(s => `(D.PRITNO=${lit(s.APTSNO)} AND D.PRITSQ=${num(s.APTSNL || 0)})`).join(' OR ') + ')'], 100]);
+      if (im.length) sj.push(['←', '來源採購入庫', '庫存異動', [`D.IMCPCD=${L}`, '(' + im.slice(0, 100).map(s =>
+        '(' + (s.APPLCD ? `D.IMPLCD=${lit(s.APPLCD)} AND ` : '') +   // 帶廠別才走得到索引（8 秒 → 0.2 秒）
+        `D.IMTHTX=${lit(s.APTSXC)} AND D.IMTHNO=${lit(s.APTSNO)} AND D.IMTHSQ=${num(s.APTSNL || 0)})`).join(' OR ') + ')'], 100]);
+      return [sj, gi, rp, !src.length];
+    };
+    const assetJobs = rpnos => [   // 請款單 → 固定資產取得單 → 資產卡（FAGETL02 用請款單號走索引）
+      ['→', '固定資產取得', '資產取得', [`D.FACPCD=${L}`, inlist('D.FAPLNO', rpnos)], 30],
+      ['→', '資產卡', '資產卡', keys(`SELECT DISTINCT G.FAGTNO K FROM PRDDTA.FAGETP G WHERE G.FACPCD=${L} AND ${inlist('G.FAPLNO', rpnos)}`, 'D.FAGTNO', [`D.FACPCD=${L}`]), 100]];
+    const NOSRC = '無（請款明細沒有指向收驗或入庫，常見於費用類，不是斷線）';
     // 請款明細 APPADP 指向某來源單據（收驗 GI／庫存異動 BP、33…）→ 找出請款單
     const rpBySource = cond => keys(`SELECT DISTINCT A.APPMNO K FROM PRDDTA.APPADP A WHERE A.APCPCD=${L} AND ${cond}`, 'H.APPMNO', [`H.APCPCD=${L}`]);
     const prJob = () => [`D.POCPCD=${L}`, `D.POPRNO=${lit(r.PR)}`].concat(r.PRSQ ? [`D.PORLSQ=${num(r.PRSQ)}`] : []);
@@ -554,14 +592,9 @@ class Live {
       if (r.PO && RCV_TY[r.TY]) jobs.push(['↔', '同採購項次的入庫／退回', '庫存異動', [`D.IMTHPO=${lit(r.PO)}`, `D.IMTHPL=${num(r.POSQ || 0)}`], 50]);
       jobs.push(['→', '請款', '請款', rpBySource(`A.APTSXC=${lit(r.TX)} AND A.APTSNO=${lit(no)} AND A.APTSNL=${num(sq)}`), 20]);
     } else if (t === '請款') {
-      const src = await this.q(`SELECT DISTINCT APTSNC,APPLCD,APTSXC,APTSNO,APTSNL FROM PRDDTA.APPADP WHERE APCPCD=${L} AND APPMNO=${lit(no)} AND APTSNO<>'' FETCH FIRST 300 ROWS ONLY`);
-      const gi = src.filter(s => s.APTSNO.startsWith('GI'));
-      const rp = src.filter(s => s.APTSNO.startsWith('RP'));
-      const im = src.filter(s => s.APTSXC && !gi.includes(s) && !rp.includes(s));
-      if (gi.length) jobs.push(['←', '來源收驗', '收驗', [`D.PRCPCD=${L}`, '(' + gi.slice(0, 100).map(s => `(D.PRITNO=${lit(s.APTSNO)} AND D.PRITSQ=${num(s.APTSNL || 0)})`).join(' OR ') + ')'], 100]);
-      if (im.length) jobs.push(['←', '來源採購入庫', '庫存異動', [`D.IMCPCD=${L}`, '(' + im.slice(0, 100).map(s =>
-        '(' + (s.APPLCD ? `D.IMPLCD=${lit(s.APPLCD)} AND ` : '') +   // 帶廠別才走得到索引（8 秒 → 0.2 秒）
-        `D.IMTHTX=${lit(s.APTSXC)} AND D.IMTHNO=${lit(s.APTSNO)} AND D.IMTHSQ=${num(s.APTSNL || 0)})`).join(' OR ') + ')'], 100]);
+      const [sj, gi, rp, nosrc] = await srcJobs([no]); jobs.push(...sj);
+      if (nosrc) me.meta['來源單據'] = NOSRC;
+      jobs.push(...assetJobs([no]));
       if (rp.length) jobs.push(['←', '沖銷的預付請款', '請款', [`H.APCPCD=${L}`, inlist('H.APPMNO', uniqSorted(rp.map(s => s.APTSNO)))], 50]);
       jobs.push(['→', '被後續請款沖銷', '請款', rpBySource(`A.APTSNO=${lit(no)}`), 50]);
       const ap = [r.APNO, no].filter(Boolean);
@@ -579,6 +612,12 @@ class Live {
       const pd = await this.q(`SELECT APPYAM,APNTBK,APNTBA,APNTNO,APDUDT,APDPBK,APDPBA FROM PRDDTA.APPYDP WHERE APCPCD=${L} AND APPYNO=${lit(no)} ORDER BY APPYSQ FETCH FIRST 50 ROWS ONLY`);
       if (pd.length) me.meta['付款明細'] = pd.map(d => [d.APPYAM, d.APNTNO ? `票號 ${d.APNTNO}` : '', !['', '0'].includes(d.APDUDT) ? `到期 ${ymd(d.APDUDT)}` : '',
         (d.APDPBK || d.APDPBA) ? `轉入 ${d.APDPBK} ${d.APDPBA}`.trim() : ''].filter(Boolean).join(' ')).join('；');
+    } else if (t === '資產取得') {
+      if (r.RP) jobs.push(['←', '請款', '請款', [`H.APCPCD=${L}`, `H.APPMNO=${lit(r.RP)}`], 5]);
+      jobs.push(['→', '資產卡', '資產卡', [`D.FACPCD=${L}`, `D.FAGTNO=${lit(no)}`], 100]);
+    } else if (t === '資產卡') {
+      if (r.GT) jobs.push(['←', '資產取得', '資產取得', [`D.FACPCD=${L}`, `D.FAGTNO=${lit(r.GT)}`], 5]);
+      if (r.RP) jobs.push(['←', '請款', '請款', [`H.APCPCD=${L}`, `H.APPMNO=${lit(r.RP)}`], 5]);
     }
     await runJobs(jobs);
     // ---- 2026-12-23 整條線 請購↔採購↔驗收↔請款：往下查請款、標明「尚未驗收／尚未請款」、請款往上查採購請購
@@ -606,7 +645,8 @@ class Live {
       rels.push(['→', '採購', noneRec('尚未轉採購')]);
     } else if (t === '收驗') {
       if (!rels.some(x => x[2].ntype === '請款')) rels.push(['→', '請款', noneRec('尚未請款')]);
-    } else if (t === '請款') {
+    }
+    const upChain = async () => {   // 請款往前：採購入庫 → 物料採購 → 物料請購；收驗 → 採購 → 請購（付款、資產也共用）
       const ri = [...new Set(rels.filter(x => x[2].ntype === '採購入庫' && x[2].raw.PO).map(x => `${x[2].raw.PO}\u0001${String(x[2].raw.POSQ || 0)}`))].sort().slice(0, 100).map(k => k.split('\u0001'));
       if (ri.length) {   // 採購入庫 → 物料採購 → 物料請購
         await runJobs([['←', '物料採購', '物料採購', [`D.POCPCD=${L}`, '(' + ri.map(([a, b]) => `(D.POPONO=${lit(a)} AND D.POPSEQ=${num(b)})`).join(' OR ') + ')'], 100]]);
@@ -619,7 +659,8 @@ class Live {
         const cd = [`D.PRCPCD=${L}`, '(' + prs.map(([a, b]) => `(D.PRPONO=${lit(a)} AND D.PRPOSQ=${num(b)})`).join(' OR ') + ')'];
         await runJobs([['←', '採購', '採購', cd, 100], ['←', '請購', '請購', cd, 100]]);
       }
-    }
+    };
+    if (t === '請款') await upChain();
     const rcvState = (ims, qty) => {   // 入庫／退回彙總（退回不算入庫）
       const sm = f => ims.filter(i => f(i.TY)).reduce((x, i) => x + fnum(i.QTY), 0);
       const a = sm(y => y === '33'), b = sm(y => y === '31'), ret = sm(y => y === '41');
@@ -656,11 +697,28 @@ class Live {
       if (!rels.some(x => x[2].ntype === '請款')) rels.push(['→', '請款', noneRec('尚未請款')]);
       if (r.TY === '41') me.meta = Object.assign({ '入庫狀態': '入庫退回（不算入庫）' }, me.meta);
     }
+    // ---- 2026-12-24 全鏈連動：付款／資產往前連到請款的來源；請購…入庫往後連到付款與固定資產
+    const rps = rels.filter(x => x[2].ntype === '請款').map(x => x[2].raw);
+    if (['付款', '資產取得', '資產卡'].includes(t) && rps.length) {
+      const [sj, , , nosrc] = await srcJobs(rps.slice(0, 20).map(x => x.NO));
+      await runJobs(sj); await upChain();
+      if (nosrc) me.meta = Object.assign({ '請款來源單據': NOSRC }, me.meta);
+      if (t === '付款') await runJobs(assetJobs(rps.slice(0, 20).map(x => x.NO)));
+    }
+    if (rps.length && t !== '請款' && t !== '付款' && (['請購', '採購', '收驗', '物料請購', '物料採購', '資產取得', '資產卡'].includes(t) || me.ntype === '採購入庫')) {
+      const nos = rps.slice(0, 50).map(x => x.NO);
+      const aps = uniqSorted(rps.slice(0, 50).map(y => y.APNO).concat(nos).filter(Boolean));
+      await runJobs([['→', '付款', '付款', keys(`SELECT DISTINCT W.APWONO K FROM PRDDTA.APWODP W WHERE W.APCPCD=${L} AND ${inlist('W.APVSNO', aps)}`, 'H.APPYNO', [`H.APCPCD=${L}`]), 20]]
+        .concat(['資產取得', '資產卡'].includes(t) ? [] : assetJobs(nos)));
+      const pays = rels.filter(x => x[2].ntype === '付款').map(x => x[2]);
+      me.meta = Object.assign({ '付款狀態': pays.length ? `已付款 ${pays.length} 張：` + pays.slice(0, 10).map(x => x.code).join('、') : '尚未付款（請款後尚無付款紀錄）' }, me.meta);
+      if (!pays.length) rels.push(['→', '付款', noneRec('尚未付款')]);
+    }
     // 主檔節點
     for (const f of ['VD', 'OB']) if (r[f]) add('→', '廠商/對象', [this.node('PARTY', r[f])]);
     if (r.ITM) add('→', '品項', [this.node('ITEM', r.ITM)]);
     if (r.WH) add('→', '倉庫', [this.node('WH', r.WH)]);
-    for (const f of ['UR', 'BY']) if (r[f] && this.m.emp.has(r[f])) add('→', '人員', [this.node('EMP', r[f])]);
+    for (const f of ['UR', 'BY', 'KP']) if (r[f] && this.m.emp.has(r[f])) add('→', '人員', [this.node('EMP', r[f])]);
     for (const f of ['DP', 'RQ', 'PH']) if (r[f]) add('→', '部門', [this.node('DEPT', r[f])]);
     return { me, rels };
   }
@@ -671,11 +729,11 @@ const CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請�
   '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購大備註', '採購小備註',
   '進貨/收驗單號', '進貨日期', '進貨數量', '入庫性質', '發票', '進貨小備註',
   '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
-  '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果'];
+  '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '固定資產取得單', '資產編號', '符合的搜尋結果'];
 
 async function chainRows(L, recs, pay = true) {
   const gp = new Map(), mpo = new Map();       // K(公司,採購單,序號) → [公司,採購單,序號]
-  const hit = new Map(), hitPay = new Map(), loose = [], rpSeed = new Map(), paySeed = [];
+  const hit = new Map(), hitPay = new Map(), loose = [], rpSeed = new Map(), paySeed = [], assetSeed = new Map();
   const addTo = (m, k, v) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(v); };
   const mark = (k, r) => addTo(hit, k, `${r.ntype} ${r.code}` + (r.seq !== '' && r.seq != null ? `-${r.seq}` : ''));
   const addpo = (cp, po, sq, r) => {
@@ -689,6 +747,7 @@ async function chainRows(L, recs, pay = true) {
     else if (t === '收驗' || t === '庫存異動' || t === '採購入庫') { if (!addpo(cp, R.PO, R.POSQ, r) && t === '收驗') loose.push(r); }
     else if (t === '請款') rpSeed.set(K(cp, R.NO), r);
     else if (t === '付款') paySeed.push(r);
+    else if ((t === '資產取得' || t === '資產卡') && R.RP) { const k = K(cp, R.RP); if (!assetSeed.has(k)) assetSeed.set(k, []); assetSeed.get(k).push(r); }   // 固定資產 → 請款（再往前連）
   }
   // 付款 → APWODP → 請款
   for (const cp of [...new Set(paySeed.map(x => x.raw.CP || ''))]) {
@@ -702,6 +761,16 @@ async function chainRows(L, recs, pay = true) {
           if (!rpSeed.has(k)) rpSeed.set(k, x);
           for (const wp of new Set([...(v2wp.get(x.raw.APNO) || []), ...(v2wp.get(x.code) || [])])) addTo(hitPay, k, `付款 ${wp}`);
         }
+      }
+    }
+  }
+  for (const cp of [...new Set([...assetSeed.keys()].map(k => k.split('\u0001')[0]))]) {
+    const nos = [...new Set([...assetSeed.entries()].filter(([k]) => k.split('\u0001')[0] === cp).map(([k, v]) => v[0].raw.RP))].sort();
+    for (const part of chunks(nos)) {
+      for (const x of await L.fetch('請款', [`H.APCPCD=${lit(cp)}`, inlist('H.APPMNO', part)])) {
+        const k = K(cp, x.code);
+        if (!rpSeed.has(k)) rpSeed.set(k, x);
+        for (const a of assetSeed.get(k) || []) addTo(hitPay, k, `${a.ntype} ${a.code}`);
       }
     }
   }
@@ -775,6 +844,7 @@ async function chainRows(L, recs, pay = true) {
   }
   // ---- 請款 → 付款
   const pays = pay ? await payForRps(L, rows.map(x => x._rp).filter(Boolean)) : new Map();   // 未結清單不需要付款（2026-12-24 加速）
+  const assets = pay ? await assetsForRps(L, rows.map(x => x._rp).filter(Boolean)) : new Map();   // 請款 → 固定資產取得單／資產編號範圍
   const out = [], seen = new Set();
   for (const x of rows) {
     const rp = x._rp; delete x._rp;
@@ -782,12 +852,28 @@ async function chainRows(L, recs, pay = true) {
     if (rp && hitPay.has(rk)) x['符合的搜尋結果'] = [...new Set([...x['符合的搜尋結果'].split('、').filter(Boolean), ...hitPay.get(rk)])].sort().join('、');
     for (const p of ps.length ? ps : [null]) {
       const y = Object.assign({}, x);
+      if (rp && assets.has(rk)) { const [g, rg] = assets.get(rk); y['固定資產取得單'] = g; y['資產編號'] = rg; }
       if (p) Object.assign(y, { '付款單號': p[0].code, '付款日期': p[0].dt, '本張沖銷金額': p[1], '付款單總額': p[0].meta['金額'] || '' });
       const k = K(...['請購單號', '採購單號', '進貨/收驗單號', '請款單號', '付款單號'].map(c => y[c]));
       if (!seen.has(k)) { seen.add(k); out.push(y); }
     }
   }
   return out;
+}
+
+// 請款 → {K(公司,請款單) → [取得單號、…, 資產編號範圍、…]}（沒有固定資產的請款不在結果裡）
+async function assetsForRps(L, rps) {
+  const res = new Map(), by = new Map();
+  for (const r of rps) { const cp = r.raw.CP || ''; if (!by.has(cp)) by.set(cp, new Set()); by.get(cp).add(r.code); }
+  for (const [cp, nos] of by) for (const part of chunks([...nos].sort())) {
+    const tmp = new Map();
+    for (const g of await L.fetch('資產取得', [`D.FACPCD=${lit(cp)}`, inlist('D.FAPLNO', part)], 0, null, false)) {
+      if (!tmp.has(g.raw.RP)) tmp.set(g.raw.RP, [[], []]);
+      const a = tmp.get(g.raw.RP); a[0].push(g.code); a[1].push(g.raw.A1 !== g.raw.A2 ? `${g.raw.A1}～${g.raw.A2}` : g.raw.A1);
+    }
+    for (const [rp, [gs, rg]] of tmp) res.set(K(cp, rp), [gs.join('、'), rg.join('、')]);
+  }
+  return res;
 }
 
 // srcs: [[公司, 廠別, 異動碼, 單號, 序號, 發票]] → Map(K(公司,單號,序號) → [請款 rec…])；收驗沒有請款明細時用同發票比對
@@ -854,7 +940,7 @@ function chainRow(kind, reqs, po, pokey, rc, rp, hits) {
     '進貨小備註': rc ? (g(rc, '小備註') || g(rc, '大備註') || (isRcv(rc.ntype) ? g(rc, '異動') : '')) : '',
     '請款單號': rp ? rp.code : '', '請款日期': rp ? rp.dt : '', '請款金額': g(rp, '金額'),
     '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款小備註': g(rp, '小備註'),
-    '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', _rp: rp,
+    '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', '固定資產取得單': '', '資產編號': '', _rp: rp,
     '符合的搜尋結果': [...(hits || [])].sort().join('、'),
   };
 }

@@ -325,7 +325,7 @@ dt{color:#666}dd{margin:0;word-break:break-all}
 #login form{background:#fff;padding:20px 24px;border-radius:8px;width:360px;display:flex;flex-direction:column;gap:10px}
 #login h3{margin:0}#lerr{color:#c0392b;font-size:13px}
 @media (prefers-color-scheme:dark){body{background:#14171c;color:#e6e8eb}header,#left,#login form{background:#1d2229;border-color:#2c333d}input,select,button{background:#14171c;color:#e6e8eb;border-color:#3a424d}#status{background:#181c22;color:#98a2b3;border-color:#2c333d}th{background:#242b34}td,th{border-color:#2c333d}tr.r:hover{background:#243044}tr.sel{background:#2b3f63}dl{background:#181c22;border-color:#2c333d}#rels a{color:#8ab4f8;border-color:#2c333d}.tag{background:#2b3340;color:#cdd5e0}#left{border-color:#2c333d}}
-.tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}
+.tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}.tag.t-資產取得,.tag.t-資產卡{background:#e6e0f5;color:#4b3a8f}
 .acts{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}h3.g{font-size:14px;margin:14px 0 6px}.pl a,.dl a{display:block;padding:6px 8px;border-bottom:1px solid #8883;text-decoration:none;color:inherit}.warn{color:#c0392b;font-weight:600}
 td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
 .adv{display:contents}#tgl{display:none}
@@ -375,7 +375,7 @@ TYPES.forEach(t=>$('#type').add(new Option(t,t)));
 const say=(s,w)=>{const e=$('#status');e.textContent=s;e.style.color=w?'#d33':'';e.style.fontWeight=w?'600':''}, esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let seq=0, hist=[], ready=false, cur=null;
 // ---- v1.12 共用小工具（網頁版與手機版相同）：進度時間軸、分享短版、卡了幾天、單價走勢
-const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','採購入庫','庫存異動']],['請款',['請款']],['付款',['付款']]];
+const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','採購入庫','庫存異動']],['請款',['請款']],['付款',['付款']],['資產',['資產取得','資產卡']]];
 const d8=s=>{const m=String(s||'').replace(/\D/g,'');return m.length===8?new Date(+m.slice(0,4),+m.slice(4,6)-1,+m.slice(6,8)):null};
 const daysSince=s=>{const d=s instanceof Date?s:d8(s);return d?Math.max(0,Math.floor((Date.now()-d.getTime())/864e5)):null};
 function stages(docs){return STG.map(([n,ts])=>{const mine=docs.filter(x=>ts.includes(x.ntype));const ds=mine.map(x=>d8(x.dt)).filter(Boolean).sort((a,b)=>a-b);return {n,d:ds[0]||null,has:mine.length>0,codes:[...new Set(mine.map(x=>x.code).filter(Boolean))]}})}

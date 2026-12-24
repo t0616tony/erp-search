@@ -151,13 +151,25 @@ T = {
     like=[], pref=['H.APPYNO', 'H.APVONO'],
     exists=[("H.APPYNO", "SELECT DISTINCT P.APPYNO K FROM PRDDTA.APPYDP P WHERE P.APNTNO LIKE {v}")],  # 票據號碼
     codes=[('party', 'H.APOBCD'), ('dept', 'H.APDEPT')]),
+ # 固定資產（2026-12-24）：取得單 FAGETP（一次取得一批，資產編號 FAASNF～FAASNT）→ 資產卡 FAASMP（每個資產一張，FAGTNO 指回取得單）；
+ # 兩者都記著請款單號 FAPLNO，所以固定資產經由「請款」往前連到收驗／採購／請購（資產卡本身沒有請購單號）
+ '資產取得': dict(key='FAG', dt='D.FAPUDT',
+    sel="D.FACPCD CP,D.FAGTNO NO,'' SQ,D.FAPUDT DT,D.FAASCN DSC,D.FASSPC SPC,D.FAPUQT QTY,D.FAPUCS AMT,D.FASUPL VD,D.FAIVNO INV,D.FAPLNO RP,D.FAASNF A1,D.FAASNT A2,D.FAVONO VO,D.FARMTX RMK",
+    frm="PRDDTA.FAGETP D WHERE 1=1",
+    like=['D.FAGTNO', 'D.FAASCN', 'D.FASSPC', 'D.FAIVNO', 'D.FAPLNO', 'D.FARMTX'],
+    codes=[('party', 'D.FASUPL')]),
+ '資產卡': dict(key='FAC', dt='D.FAPUDT',
+    sel="D.FACPCD CP,D.FAASNO NO,'' SQ,D.FAPUDT DT,D.FAASCN DSC,D.FASSPC SPC,D.FAPUCS AMT,D.FASUPL VD,D.FAIVNO INV,D.FAPLNO RP,D.FAGTNO GT,D.FAMGDE DP,D.FAKEPR KP,D.FAASST ST,D.FASNNO SN,D.FASMDN MD,D.FAVONO VO,D.FARMTX RMK",
+    frm="PRDDTA.FAASMP D WHERE 1=1",
+    like=['D.FAASNO', 'D.FAASCN', 'D.FASSPC', 'D.FASMDN', 'D.FASNNO', 'D.FAIVNO', 'D.FAPLNO', 'D.FAGTNO', 'D.FARMTX'],
+    codes=[('party', 'D.FASUPL'), ('dept', 'D.FAMGDE'), ('emp', 'D.FAKEPR')]),
  '庫存異動': dict(key='IM', dt='D.IMTHDT',
     sel="D.IMCPCD CP,D.IMPLCD PL,D.IMTHNO NO,D.IMTHSQ SQ,D.IMTHDT DT,D.IMTHTX TX,D.IMTHTY TY,D.IMTHPD ITM,D.IMTHWH WH,D.IMTHDM DP,D.IMTHPO PO,D.IMTHPL POSQ,D.IMTSNO SNO,D.IMTHDN DN,D.IMTHUQ QTY",
     frm="PRDDTA.IMITHP D WHERE 1=1",
     like=[], pref=['D.IMTHNO', 'D.IMTHPO', 'D.IMTHPD'],
     codes=[('item', 'D.IMTHPD'), ('dept', 'D.IMTHDM'), ('wh', 'D.IMTHWH'), ('mv', 'D.IMTHTX')]),
 }
-T = {k: T[k] for k in ('請購', '物料請購', '採購', '物料採購', '採購變更', '收驗', '庫存異動', '請款', '付款')}   # 依流程排序
+T = {k: T[k] for k in ('請購', '物料請購', '採購', '物料採購', '採購變更', '收驗', '庫存異動', '請款', '付款', '資產取得', '資產卡')}   # 依流程排序
 DOC_TYPES = list(T)
 
 # 備註（2026-12-11）：ERP 的備註放在獨立備註檔，單頭備註序號=0（整張單）、明細備註序號=行號
@@ -700,6 +712,16 @@ class Live:
             meta = {**({'入庫性質': kind} if kind else {}), '異動': desc, '料號': r['ITM'], '品名': inm, '倉庫': m.whname(r['WH']), '數量': r['QTY'],
                     '來源採購單': po, '交運單': r['DN'], '送退貨單': r['SNO'],
                     '部門': dn, '部門代號': r['DP'], '廠別': r['PL'], '公司別': cp}
+        elif t == '資產取得':
+            title = f"資產取得 {no} {r['DSC']} 金額 {r['AMT']} 數量 {r['QTY']} / 供應商 {m.pname(r['VD'])}({r['VD']}) 請款 {r['RP']}"
+            meta = {'資產名稱': r['DSC'], '規格': r['SPC'], '取得數量': r['QTY'], '取得原價': r['AMT'], '供應商': m.pfull(r['VD']), '供應商代號': r['VD'],
+                    '發票': r['INV'], '請款單': r['RP'], '資產編號範圍': f"{r['A1']}～{r['A2']}" if r['A1'] else '', '傳票號碼': r['VO'], '備註': r['RMK'], '公司別': cp}
+        elif t == '資產卡':
+            dn = m.dname(cp, r['DP'])
+            title = f"資產卡 {no} {r['DSC']} 取得 {r['GT']} 原價 {r['AMT']} / 保管人 {m.ename(r['KP']) or r['KP']}" + (f" 部門 {dn}" if dn else '')
+            meta = {'資產名稱': r['DSC'], '規格': r['SPC'], '型號': r['MD'], '製造序號': r['SN'], '取得原價': r['AMT'], '供應商': m.pfull(r['VD']), '供應商代號': r['VD'],
+                    '發票': r['INV'], '請款單': r['RP'], '取得單': r['GT'], '管理部門': dn, '管理部門代號': r['DP'], '保管人': m.ename(r['KP']) or r['KP'],
+                    '資產狀態': r['ST'], '傳票號碼': r['VO'], '備註': r['RMK'], '公司別': cp}
         return dict(id=nid, ntype=nt, dt=dt, code=no, seq=sq, title=title, meta=meta, raw=r)
 
     def node(self, kind, code):
@@ -745,13 +767,13 @@ class Live:
             code = p[1]; me = self.node(kind, code); seen.add(me['id']); v = lit(code)
             cols = {
                 'PARTY': [('物料請購', 'D.PORLSV'), ('採購', 'D.PRPOVD'), ('物料採購', 'D.POPOVD'), ('採購變更', 'L.POPOVD'), ('收驗', 'H.PRVEND'),
-                          ('請款', f"H.APOBNO={v} OR H.APPOVD"), ('付款', 'H.APOBCD')],
+                          ('請款', f"H.APOBNO={v} OR H.APPOVD"), ('付款', 'H.APOBCD'), ('資產取得', 'D.FASUPL'), ('資產卡', 'D.FASUPL')],
                 'ITEM':  [('請購', 'D.PRITMN'), ('物料請購', 'D.PORLIT'), ('採購', 'D.PRITMN'), ('物料採購', 'D.POITEM'), ('採購變更', 'L.POITEM'),
                           ('收驗', 'D.PRITMN'), ('庫存異動', 'D.IMTHPD')],
                 'WH':    [('物料請購', 'D.PORLWH'), ('物料採購', 'D.POPOWH'), ('收驗', 'D.PRWHSC'), ('庫存異動', 'D.IMTHWH')],
-                'EMP':   [('請購', 'D.PRPRUR'), ('物料請購', 'D.PORHRQ'), ('物料採購', 'D.POBUYR'), ('收驗', 'H.PRRIUR'), ('請款', 'H.APPMRU')],
+                'EMP':   [('請購', 'D.PRPRUR'), ('物料請購', 'D.PORHRQ'), ('物料採購', 'D.POBUYR'), ('收驗', 'H.PRRIUR'), ('請款', 'H.APPMRU'), ('資產卡', 'D.FAKEPR')],
                 'DEPT':  [('請購', 'D.PRRHDP'), ('物料請購', 'H.PORDPT'), ('採購', 'D.PRRQDP'), ('物料採購', 'D.POPDPT'),
-                          ('請款', 'H.APMDPT'), ('付款', 'H.APDEPT'), ('庫存異動', 'D.IMTHDM')],
+                          ('請款', 'H.APMDPT'), ('付款', 'H.APDEPT'), ('庫存異動', 'D.IMTHDM'), ('資產卡', 'D.FAMGDE')],
             }[kind]
             run_jobs([('←', f"{t}(最新30)", t, [f"({c}={v})"], 30) for t, c in cols])
             return me, rels
@@ -769,7 +791,8 @@ class Live:
             cp, no, sq = (p[1:4] + ['', '', ''])[:3]
             cno = {'請購': ('D.PRCPCD', 'D.PRPRNO', 'D.PRPRSQ'), '物料請購': ('D.POCPCD', 'D.POPRNO', 'D.PORLSQ'),
                    '採購': ('D.PRCPCD', 'D.PRPONO', 'D.PRPOSQ'), '物料採購': ('D.POCPCD', 'D.POPONO', 'D.POPSEQ'),
-                   '收驗': ('D.PRCPCD', 'D.PRITNO', 'D.PRITSQ'), '請款': ('H.APCPCD', 'H.APPMNO', None), '付款': ('H.APCPCD', 'H.APPYNO', None)}[t]
+                   '收驗': ('D.PRCPCD', 'D.PRITNO', 'D.PRITSQ'), '請款': ('H.APCPCD', 'H.APPMNO', None), '付款': ('H.APCPCD', 'H.APPYNO', None),
+                   '資產取得': ('D.FACPCD', 'D.FAGTNO', None), '資產卡': ('D.FACPCD', 'D.FAASNO', None)}[t]
             c = [f"{cno[0]}={lit(cp)}", f"{cno[1]}={lit(no)}"] + ([f"{cno[2]}={num(sq)}"] if cno[2] else [])
             recs = self.fetch(t, c, 1)
         if not recs: return None, []
@@ -781,6 +804,23 @@ class Live:
                 jobs.append((arrow, rel, '採購', [f"D.PRCPCD={L}", f"D.PRPONO={lit(po)}", f"D.PRPOSQ={num(posq or 0)}"], 5))
             else:
                 jobs.append((arrow, rel, '物料採購', [f"D.POCPCD={L}", f"D.POPONO={lit(po)}", f"D.POPSEQ={num(posq or 0)}"], 5))
+        def src_jobs(rpnos):   # 請款單們的來源單據（請款明細 APPADP）→ 找收驗 GI／採購入庫的 jobs；回傳 (jobs, gi, 預付沖銷 rp, 是否完全無來源)
+            src = self.q(f"SELECT DISTINCT APTSNC,APPLCD,APTSXC,APTSNO,APTSNL FROM PRDDTA.APPADP WHERE APCPCD={L} AND {inlist('APPMNO', rpnos)} AND APTSNO<>'' FETCH FIRST 300 ROWS ONLY", 0)
+            gi = [s for s in src if s['APTSNO'].startswith('GI')]
+            rp = [s for s in src if s['APTSNO'].startswith('RP')]
+            im = [s for s in src if s['APTSXC'] and s not in gi and s not in rp]
+            sj = []
+            if gi:
+                sj.append(('←', '來源收驗', '收驗', [f"D.PRCPCD={L}", '(' + ' OR '.join(f"(D.PRITNO={lit(s['APTSNO'])} AND D.PRITSQ={num(s['APTSNL'] or 0)})" for s in gi[:100]) + ')'], 100))
+            if im:
+                sj.append(('←', '來源採購入庫', '庫存異動', [f"D.IMCPCD={L}", '(' + ' OR '.join(
+                    "(" + (f"D.IMPLCD={lit(s['APPLCD'])} AND " if s['APPLCD'] else '') +   # 帶廠別才走得到索引（8 秒 → 0.2 秒）
+                    f"D.IMTHTX={lit(s['APTSXC'])} AND D.IMTHNO={lit(s['APTSNO'])} AND D.IMTHSQ={num(s['APTSNL'] or 0)})" for s in im[:100]) + ')'], 100))
+            return sj, gi, rp, not src
+        def asset_jobs(rpnos):   # 請款單 → 固定資產取得單 → 資產卡（2026-12-24；FAGETL02 用請款單號走索引）
+            cond = [f"D.FACPCD={L}", inlist('D.FAPLNO', rpnos)]
+            return [('→', '固定資產取得', '資產取得', cond, 30),
+                    ('→', '資產卡', '資產卡', keys(f"SELECT DISTINCT G.FAGTNO K FROM PRDDTA.FAGETP G WHERE G.FACPCD={L} AND {inlist('G.FAPLNO', rpnos)}", 'D.FAGTNO', [f"D.FACPCD={L}"]), 100)]
         # 請款明細 APPADP 指向某來源單據（收驗 GI／庫存異動 BP、33…）→ 找出請款單
         def rp_by_source(cond):
             return keys(f"SELECT DISTINCT A.APPMNO K FROM PRDDTA.APPADP A WHERE A.APCPCD={L} AND {cond}", 'H.APPMNO', [f"H.APCPCD={L}"])
@@ -821,16 +861,9 @@ class Live:
             jobs.append(('→', '請款', '請款', rp_by_source(f"A.APTSXC={lit(r['TX'])} AND A.APTSNO={lit(no)} AND A.APTSNL={num(sq)}"), 20))
         elif t == '請款':
             # 來源單據：明細 APPADP 的 來源異動代號/單號/行項
-            src = self.q(f"SELECT DISTINCT APTSNC,APPLCD,APTSXC,APTSNO,APTSNL FROM PRDDTA.APPADP WHERE APCPCD={L} AND APPMNO={lit(no)} AND APTSNO<>'' FETCH FIRST 300 ROWS ONLY", 0)
-            gi = [s for s in src if s['APTSNO'].startswith('GI')]
-            rp = [s for s in src if s['APTSNO'].startswith('RP')]
-            im = [s for s in src if s['APTSXC'] and s not in gi and s not in rp]
-            if gi:
-                jobs.append(('←', '來源收驗', '收驗', [f"D.PRCPCD={L}", '(' + ' OR '.join(f"(D.PRITNO={lit(s['APTSNO'])} AND D.PRITSQ={num(s['APTSNL'] or 0)})" for s in gi[:100]) + ')'], 100))
-            if im:
-                jobs.append(('←', '來源採購入庫', '庫存異動', [f"D.IMCPCD={L}", '(' + ' OR '.join(
-                    "(" + (f"D.IMPLCD={lit(s['APPLCD'])} AND " if s['APPLCD'] else '') +   # 帶廠別才走得到索引（8 秒 → 0.2 秒）
-                    f"D.IMTHTX={lit(s['APTSXC'])} AND D.IMTHNO={lit(s['APTSNO'])} AND D.IMTHSQ={num(s['APTSNL'] or 0)})" for s in im[:100]) + ')'], 100))
+            sj, gi, rp, nosrc = src_jobs([no]); jobs += sj
+            if nosrc: me['meta']['來源單據'] = '無（請款明細沒有指向收驗或入庫，常見於費用類，不是斷線）'
+            jobs += asset_jobs([no])
             if rp:
                 jobs.append(('←', '沖銷的預付請款', '請款', [f"H.APCPCD={L}", inlist('H.APPMNO', sorted({s['APTSNO'] for s in rp}))], 50))
             jobs.append(('→', '被後續請款沖銷', '請款', rp_by_source(f"A.APTSNO={lit(no)}"), 50))
@@ -851,6 +884,12 @@ class Live:
             if pd: me['meta']['付款明細'] = '；'.join(
                 ' '.join(x for x in (d['APPYAM'], f"票號 {d['APNTNO']}" if d['APNTNO'] else '', f"到期 {ymd(d['APDUDT'])}" if d['APDUDT'] not in ('', '0') else '',
                                     f"轉入 {d['APDPBK']} {d['APDPBA']}".strip() if d['APDPBK'] or d['APDPBA'] else '') if x) for d in pd)
+        elif t == '資產取得':
+            if r['RP']: jobs.append(('←', '請款', '請款', [f"H.APCPCD={L}", f"H.APPMNO={lit(r['RP'])}"], 5))
+            jobs.append(('→', '資產卡', '資產卡', [f"D.FACPCD={L}", f"D.FAGTNO={lit(no)}"], 100))
+        elif t == '資產卡':
+            if r['GT']: jobs.append(('←', '資產取得', '資產取得', [f"D.FACPCD={L}", f"D.FAGTNO={lit(r['GT'])}"], 5))
+            if r['RP']: jobs.append(('←', '請款', '請款', [f"H.APCPCD={L}", f"H.APPMNO={lit(r['RP'])}"], 5))
         run_jobs(jobs)
         # ---- 2026-12-23 整條線 請購↔採購↔驗收↔請款：往下查請款、標明「尚未驗收／尚未請款」、請款往上查採購請購
         def none_rec(txt): return dict(id='', ntype='', dt='', code='', seq='', title=txt, meta={}, raw={})
@@ -875,7 +914,7 @@ class Live:
             rels.append(('→', '採購', none_rec('尚未轉採購')))
         elif t == '收驗':
             if not any(x['ntype'] == '請款' for a, rel, x in rels): rels.append(('→', '請款', none_rec('尚未請款')))
-        elif t == '請款':
+        def up_chain():   # 請款往前：採購入庫 → 物料採購 → 物料請購；收驗 → 採購 → 請購（付款、資產也共用）
             ri = sorted({(x['raw']['PO'], str(x['raw']['POSQ'] or 0)) for a, rel, x in rels if x['ntype'] == '採購入庫' and x['raw']['PO']})[:100]
             if ri:   # 採購入庫 → 物料採購 → 物料請購
                 run_jobs([('←', '物料採購', '物料採購', [f"D.POCPCD={L}", '(' + ' OR '.join(f"(D.POPONO={lit(a)} AND D.POPSEQ={num(b)})" for a, b in ri) + ')'], 100)])
@@ -886,6 +925,7 @@ class Live:
             if prs:
                 cd = [f"D.PRCPCD={L}", '(' + ' OR '.join(f"(D.PRPONO={lit(a)} AND D.PRPOSQ={num(b)})" for a, b in prs) + ')']
                 run_jobs([('←', '採購', '採購', cd, 100), ('←', '請購', '請購', cd, 100)])
+        if t == '請款': up_chain()
         def rcv_state(ims, qty):   # 入庫／退回彙總（退回不算入庫）
             def sm(f): return sum(_f(i['QTY']) for i in ims if f(i['TY']))
             g = lambda x: f"{x:.6f}".rstrip('0').rstrip('.')
@@ -923,12 +963,27 @@ class Live:
                 run_jobs([('←', '物料請購', '物料請購', [f"D.POCPCD={L}", '(' + ' OR '.join(f"(D.POPRNO={lit(a)} AND D.PORLSQ={num(b)})" for a, b in prs) + ')'], 20)])
             if not any(x['ntype'] == '請款' for _, _, x in rels): rels.append(('→', '請款', none_rec('尚未請款')))
             if r['TY'] == '41': me['meta'] = {'入庫狀態': '入庫退回（不算入庫）', **me['meta']}
+        # ---- 2026-12-24 全鏈連動：付款／資產往前連到請款的來源；請購…入庫往後連到付款與固定資產
+        rps = [x['raw'] for a, rel, x in rels if x['ntype'] == '請款']
+        if t in ('付款', '資產取得', '資產卡') and rps:
+            sj, gi_, rp_, nosrc = src_jobs([x['NO'] for x in rps[:20]])
+            run_jobs(sj); up_chain()
+            if nosrc: me['meta'] = {'請款來源單據': '無（請款明細沒有指向收驗或入庫，常見於費用類，不是斷線）', **me['meta']}
+            if t == '付款': run_jobs(asset_jobs([x['NO'] for x in rps[:20]]))
+        if rps and t not in ('請款', '付款') and (t in ('請購', '採購', '收驗', '物料請購', '物料採購', '資產取得', '資產卡') or me['ntype'] == '採購入庫'):
+            nos = [x['NO'] for x in rps[:50]]
+            aps = sorted({x for x in [y['APNO'] for y in rps[:50]] + nos if x})
+            run_jobs([('→', '付款', '付款', keys(f"SELECT DISTINCT W.APWONO K FROM PRDDTA.APWODP W WHERE W.APCPCD={L} AND {inlist('W.APVSNO', aps)}", 'H.APPYNO', [f"H.APCPCD={L}"]), 20)]
+                     + ([] if t in ('資產取得', '資產卡') else asset_jobs(nos)))
+            pays = [x for a, rel, x in rels if x['ntype'] == '付款']
+            me['meta'] = {**{'付款狀態': (f"已付款 {len(pays)} 張：" + '、'.join(x['code'] for x in pays[:10])) if pays else '尚未付款（請款後尚無付款紀錄）'}, **me['meta']}
+            if not pays: rels.append(('→', '付款', none_rec('尚未付款')))
         # 主檔節點
         for f in ('VD', 'OB'):
             if r.get(f): add('→', '廠商/對象', [self.node('PARTY', r[f])])
         if r.get('ITM'): add('→', '品項', [self.node('ITEM', r['ITM'])])
         if r.get('WH'): add('→', '倉庫', [self.node('WH', r['WH'])])
-        for f in ('UR', 'BY'):
+        for f in ('UR', 'BY', 'KP'):
             if r.get(f) and r[f] in self.m.emp: add('→', '人員', [self.node('EMP', r[f])])
         for f in ('DP', 'RQ', 'PH'):
             if r.get(f): add('→', '部門', [self.node('DEPT', r[f])])
@@ -943,7 +998,7 @@ CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部�
               '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購大備註', '採購小備註',
               '進貨/收驗單號', '進貨日期', '進貨數量', '入庫性質', '發票', '進貨小備註',
               '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
-              '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果']
+              '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '固定資產取得單', '資產編號', '符合的搜尋結果']
 
 def _chain_rows(L, recs, pay=True):
     """把搜尋結果展開成「請購→採購→進貨/收驗→請款」流程，每組（採購明細×進貨×請款）一列。"""
@@ -954,6 +1009,7 @@ def _chain_rows(L, recs, pay=True):
     loose = []                        # 接不上採購的單據（只列自己那一段）
     rp_seed = {}                      # 請款種子 (公司, 請款單) → rec
     pay_seed = []                     # 付款種子
+    asset_seed = {}                   # (公司, 請款單) → 命中的資產取得／資產卡
     def mark(k, r): hit.setdefault(k, set()).add(f"{r['ntype']} {r['code']}" + (f"-{r['seq']}" if r['seq'] not in ('', None) else ''))
     def addpo(cp, po, sq, r):
         if not po: return False
@@ -970,6 +1026,8 @@ def _chain_rows(L, recs, pay=True):
             rp_seed[(cp, R['NO'])] = r
         elif t == '付款':
             pay_seed.append(r)
+        elif t in ('資產取得', '資產卡') and R.get('RP'):   # 固定資產 → 請款（再往前連）
+            asset_seed.setdefault((cp, R['RP']), []).append(r)
     # 付款 → APWODP（APWONO=付款單，APVSNO=應付帳款單 AP 或預付的 RP）→ 請款
     for cp in {x['raw'].get('CP', '') for x in pay_seed}:
         ws = [x for x in pay_seed if x['raw'].get('CP', '') == cp]
@@ -983,6 +1041,12 @@ def _chain_rows(L, recs, pay=True):
                     if k not in rp_seed: rp_seed[k] = x
                     for wp in v2wp.get(x['raw'].get('APNO'), set()) | v2wp.get(x['code'], set()):
                         hit_pay.setdefault(k, set()).add(f"付款 {wp}")
+    for cp in {k[0] for k in asset_seed}:
+        for part in chunks(sorted({k[1] for k in asset_seed if k[0] == cp})):
+            for x in L.fetch('請款', [f"H.APCPCD={lit(cp)}", inlist('H.APPMNO', part)]):
+                k = (cp, x['code'])
+                if k not in rp_seed: rp_seed[k] = x
+                for a_ in asset_seed.get(k, []): hit_pay.setdefault(k, set()).add(f"{a_['ntype']} {a_['code']}")
     # 請款 → 來源（收驗 GI / 庫存異動）→ 採購
     rp_has_po = set()
     for cp in {k[0] for k in rp_seed}:
@@ -1059,6 +1123,7 @@ def _chain_rows(L, recs, pay=True):
         else: rows.append(_row('費用(無採購)', [], None, None, None, r, h))
     # 請款 → 付款（APPAHP.APAPNO 或 RP 本身 = APWODP.APVSNO → APWONO = 付款單）
     pays = _pay_for_rps(L, [x['_rp'] for x in rows if x['_rp']]) if pay else {}   # 未結清單不需要付款欄（2026-12-24 加速）
+    assets = _assets_for_rps(L, [x['_rp'] for x in rows if x['_rp']]) if pay else {}   # 請款 → 固定資產取得單／資產編號範圍
     out, seen = [], set()
     for x in rows:
         rp = x.pop('_rp')
@@ -1067,6 +1132,8 @@ def _chain_rows(L, recs, pay=True):
             x['符合的搜尋結果'] = '、'.join(sorted(set(filter(None, x['符合的搜尋結果'].split('、'))) | hit_pay[(rp['raw'].get('CP', ''), rp['code'])]))
         for p_ in ps or [None]:
             y = dict(x)
+            if rp and (rp['raw'].get('CP', ''), rp['code']) in assets:
+                y['固定資產取得單'], y['資產編號'] = assets[(rp['raw'].get('CP', ''), rp['code'])]
             if p_:
                 pr, amt = p_
                 y.update({'付款單號': pr['code'], '付款日期': pr['dt'], '本張沖銷金額': amt, '付款單總額': pr['meta'].get('金額', '')})
@@ -1095,6 +1162,19 @@ def _pay_for_rps(L, rps):
             for x in L.fetch('付款', [f"H.APCPCD={lit(cp)}", inlist('H.APPYNO', part)]): pay[x['code']] = x
         for rpno, ws in rp2wp.items():
             res[(cp, rpno)] = [(pay[w], f"{ws[w]:.2f}") for w in sorted(ws) if w in pay]
+    return res
+
+def _assets_for_rps(L, rps):
+    """{(公司, 請款單): (取得單號、…, 資產編號範圍、…)}（沒有固定資產的請款不在結果裡）"""
+    res, by = {}, {}
+    for r in rps: by.setdefault(r['raw'].get('CP', ''), set()).add(r['code'])
+    for cp, nos in by.items():
+        for part in chunks(sorted(nos)):
+            tmp = {}
+            for g in L.fetch('資產取得', [f"D.FACPCD={lit(cp)}", inlist('D.FAPLNO', part)], rmk=False):
+                a = tmp.setdefault(g['raw']['RP'], ([], []))
+                a[0].append(g['code']); a[1].append(f"{g['raw']['A1']}～{g['raw']['A2']}" if g['raw']['A1'] != g['raw']['A2'] else g['raw']['A1'])
+            for rp_, (gs, rg) in tmp.items(): res[(cp, rp_)] = ('、'.join(gs), '、'.join(rg))
     return res
 
 def _rp_for_sources(L, srcs):
@@ -1142,7 +1222,7 @@ def _row(kind, reqs, po, pokey, rc, rp, hits):
         '進貨小備註': (g(rc, '小備註') or g(rc, '大備註') or (g(rc, '異動') if rc and rc['ntype'] in RCV_TYPES else '')) if rc else '',
         '請款單號': rp['code'] if rp else '', '請款日期': rp['dt'] if rp else '', '請款金額': g(rp, '金額'),
         '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款小備註': g(rp, '小備註'),
-        '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', '_rp': rp,
+        '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', '固定資產取得單': '', '資產編號': '', '_rp': rp,
         '符合的搜尋結果': '、'.join(sorted(hits or [])),
     }
 
