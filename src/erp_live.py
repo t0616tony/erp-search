@@ -560,6 +560,7 @@ class Live:
                 if t in T:
                     if not words and not (d1 or d2): return t, []
                     if t in self._tc: return t, self._search_cached(t, words, ex, d1, d2, lim)
+                    if ex and not T[t].get('exists'): return t, self._fetch_excl(t, words, ex, d1, d2, lim)
                     c = self.where(t, words, ex, d1, d2)
                     if c is not None and ntype in RCV_TYPES and t == '庫存異動':   # 採購入庫／庫存異動兩個選項共用同一張表，在 SQL 就分開（不然先截筆數會漏）
                         isrcv = "D.IMTHPO<>'' AND D.IMTHTY IN ('21','31','33','41')"
@@ -577,8 +578,33 @@ class Live:
             if ntype == '採購入庫' and '庫存異動' in more: more = {'採購入庫': more['庫存異動']}
         out.sort(key=lambda r: r['dt'] or '', reverse=True)
         self.notice = '關鍵字比對到的代號超過 2 萬個，結果可能不完整，請加更精確的字' if TRUNC else ''; TRUNC.clear()
+        if ntype == '採購入庫' and '庫存異動' in errors: errors = {'採購入庫': errors['庫存異動']}
         self.last_errors = errors
         return out, more
+
+    def _fetch_excl(self, t, words, ex, d1, d2, lim):
+        """有排除字：不讓 ERP 算 NOT（加了 NOT，請購／收驗會從幾秒變成逾時）。
+        ERP 只查「不排除」的條件，並把判斷排除要用的欄位一起取回，在本機用同一套比對（_matcher）過濾；
+        每類筆數上限在過濾「之後」才算：不夠就加大抓取筆數再查，超過 2 萬仍不夠才退回 NOT 查詢。"""
+        base = self.where(t, words, [], d1, d2)
+        if base is None: return []
+        d = T[t]; sp = cache_spec(t); cols = sp['cols']
+        xs = [self._matcher(t, w, cols) for w in ex]
+        a2e = {v: k for k, v in _sel_map(d['sel']).items()}   # 判斷排除要用的欄位都已在原本的 SELECT 裡（各類別都是），不多取欄位
+        k = max(lim * 3, 600) if lim else 0
+        while True:
+            recs0 = self.fetch(t, base, k, rmk=False)
+            rows = []
+            for x in recs0:
+                dt = str(x['dt']).replace('-', '').strip()
+                rows.append((x['raw'].get('CP', ''), x['code'], str(x['seq']).strip(), int(dt) if dt.isdigit() else 0, tuple(x['raw'].get(a2e[c], '') for c in cols)))
+            keep = [i for i, r in enumerate(rows) if not any(f(r) for f in xs)]
+            if not lim or len(keep) >= lim or len(recs0) < k: break
+            if k >= 20000:
+                c = self.where(t, words, ex, d1, d2)
+                return [] if c is None else self.fetch(t, c, lim)
+            k = min(k * 4, 20000)
+        return self.attach_rmk(t, [recs0[i] for i in (keep[:lim] if lim else keep)])
 
     def master_search(self, t, words, ex):
         if not words: return []
