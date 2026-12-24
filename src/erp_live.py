@@ -246,12 +246,18 @@ class Live:
         self.ex = ThreadPoolExecutor(max(workers * 3, 12))   # 工作數 > 連線數：本機比對與等 ERP 可以重疊
         self.ex2 = ThreadPoolExecutor(8)                     # 給 _search_cached 內部平行用，避免與外層搶同一池而卡住
         self.last_errors, self.notice = {}, ''
-        say('載入主檔（廠商/員工/部門/倉庫/品名）…')
-        self.m = Masters(self.q, self.ex)
+        say('載入主檔與備註…')
         self._rmk, self._rmk_at, self._rmk_lock = {}, 0, threading.Lock()
         self._rmk_busy = False
-        say('載入備註…')
-        self.load_rmk(force=True)
+        # 2026-12-24 速度：備註（約 2.5 秒）和主檔（約 1.2 秒）互不相干，同時載入，啟動少等約 1 秒
+        rmk_err = []
+        def _rmk_first():
+            try: self.load_rmk(force=True)
+            except Exception as e: rmk_err.append(e)
+        th = threading.Thread(target=_rmk_first, daemon=True); th.start()
+        self.m = Masters(self.q, self.ex)
+        th.join()
+        if rmk_err: raise rmk_err[0]
         # 本機文字快取：背景載入，載好前搜尋走原本的 SQL 比對（2026-12-14）
         self._tc, self._tc_lock, self._stop = {}, threading.Lock(), threading.Event()
         if cache:
@@ -532,7 +538,7 @@ class Live:
         bycp = {}
         for r in take: bycp.setdefault(r[0], []).append(r[1])
         jobs = [[f"{tc['cp']}={lit(cp)}", inlist(tc['no'], part)] for cp, nos in bycp.items() for part in chunks(sorted(set(nos)), 300)]
-        futs = [self.ex2.submit(self.fetch, t, j, 0, None, False) for j in jobs]
+        futs = [self.ex2.submit(self.fetch, t, j, 0, '', False) for j in jobs]   # 下面依 order 在本機排序，SQL 不必 ORDER BY
         got = {}
         for f in futs:
             for x in f.result():
@@ -554,7 +560,8 @@ class Live:
     def fetch(self, t, conds, limit=0, order=None, rmk=True):
         d = T[t]
         sql = f"SELECT {d['sel']} FROM {d['frm']}" + ''.join(' AND ' + c for c in conds)
-        sql += f" ORDER BY {order or d['dt'] + ' DESC'}"
+        if order != '':   # order='' ＝ 呼叫端自己會排序，不讓 ERP 排（省時間）
+            sql += f" ORDER BY {order or d['dt'] + ' DESC'}"
         if limit: sql += f" FETCH FIRST {int(limit)} ROWS ONLY"
         recs = [self.rec(t, r) for r in self.q(sql)]
         return self.attach_rmk(t, recs) if rmk else recs
