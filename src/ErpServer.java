@@ -54,10 +54,14 @@ public class ErpServer {
             long t0 = System.currentTimeMillis();
             for (int attempt = 0; attempt < 2; attempt++) {
                 boolean started = false;
+                java.util.concurrent.ScheduledFuture<?> wd = null; final boolean[] cut = {false};
                 try (Statement st = conn().createStatement()) {
                     if (max > 0) st.setMaxRows(max);
                     st.setFetchSize(1000);
-                    st.setQueryTimeout(90);   // 單一查詢最多 90 秒
+                    st.setQueryTimeout(90);   // 單一查詢最多 90 秒（IBM i 上是預估時間上限，不會中途取消）
+                    // 2026-12-24：超過 100 秒主動叫 ERP 取消這個查詢（只取消自己送出的這一個），避免逾時後主機端還繼續跑、疊加變慢
+                    final Statement fst = st;
+                    wd = WATCHDOG.schedule(() -> { cut[0] = true; try { fst.cancel(); } catch (Exception ig) {} }, CANCEL_SEC, java.util.concurrent.TimeUnit.SECONDS);
                     try (ResultSet rs = st.executeQuery(sql)) {
                         ResultSetMetaData m = rs.getMetaData();
                         int n = m.getColumnCount();
@@ -72,8 +76,11 @@ public class ErpServer {
                         if (!started) { out.print(b.toString()); out.print("\n"); }
                         out.print("\u001eEND\t" + rows + "\t" + (System.currentTimeMillis() - t0) + "\n");
                     }
+                    if (wd != null) wd.cancel(false);
                     return;
                 } catch (SQLException e) {
+                    if (wd != null) wd.cancel(false);
+                    if (cut[0]) { if (started) out.print("\n"); out.print("\u001eERR\t查詢超過 " + CANCEL_SEC + " 秒，已通知 ERP 取消（請縮小條件）\n"); return; }
                     String stt = e.getSQLState() == null ? "" : e.getSQLState();
                     boolean lost = stt.startsWith("08") || (conn != null && isClosed(conn));
                     if (lost && attempt == 0 && !started) { close(); continue; }  // 斷線重連一次
@@ -81,6 +88,7 @@ public class ErpServer {
                     out.print("\u001eERR\t" + clean(e.getMessage()) + "\n");
                     return;
                 } catch (Exception e) {
+                    if (wd != null) wd.cancel(false);
                     if (attempt == 0 && !started) { close(); continue; }  // 重新登入一次
                     if (started) out.print("\n");
                     out.print("\u001eERR\t" + clean(String.valueOf(e)) + "\n");
@@ -89,6 +97,9 @@ public class ErpServer {
             }
         }
     }
+
+    static final long CANCEL_SEC = Long.parseLong(System.getenv().getOrDefault("ERP_CANCEL_SEC", "100"));
+    static final java.util.concurrent.ScheduledExecutorService WATCHDOG = java.util.concurrent.Executors.newScheduledThreadPool(1, r -> { Thread t = new Thread(r, "cancel-watchdog"); t.setDaemon(true); return t; });
 
     static boolean isClosed(Connection c) { try { return c.isClosed(); } catch (Exception e) { return true; } }
 
