@@ -130,7 +130,11 @@ const T0 = {
 };
 const DOC_TYPES = ['請購', '物料請購', '採購', '物料採購', '採購變更', '收驗', '庫存異動', '請款', '付款'];   // 依流程排序
 const T = {}; for (const k of DOC_TYPES) T[k] = T0[k];
-const ALL_TYPES = DOC_TYPES.concat(['廠商', '品項', '倉庫', '人員', '部門']);
+// 2026-12-24 採購入庫：物料採購的入庫存在 IMITHP（FB 採購入庫確認＝類型 33，退回 GA＝41；21 接收、31 檢驗入庫），用 IMTHPO/IMTHPL 對回採購單。
+// 查詢仍走「庫存異動」規格，rec() 依類型與採購單把它標成 ntype『採購入庫』（單號 id 不變）。
+const RCV_TY = { '21': '接收待檢', '31': '入庫', '33': '入庫', '41': '退回' };
+const isRcv = nt => nt === '庫存異動' || nt === '採購入庫';
+const ALL_TYPES = DOC_TYPES.filter(t => t !== '庫存異動').concat(['採購入庫', '庫存異動', '廠商', '品項', '倉庫', '人員', '部門']);
 const KEY2T = {}; for (const k of DOC_TYPES) KEY2T[T[k].key] = k;
 
 // 備註（同 erp_live.py 的 RMK）：單頭備註序號=0（整張單）、明細備註序號=行號
@@ -278,13 +282,17 @@ class Live {
   // ---------------- 搜尋：回傳 {rows, more}；limit=0 不限
   async search(text, ntype = '全部', excl = '', d1 = '', d2 = '', limit = 300) {
     const words = text.split(/\s+/).filter(Boolean), ex = excl.split(/\s+/).filter(Boolean);
-    const types = ntype === '全部' ? ALL_TYPES : [ntype];
+    const types = ntype === '全部' ? ALL_TYPES.filter(x => x !== '採購入庫') : [ntype === '採購入庫' ? '庫存異動' : ntype];
     this._rmk = new Map();
     const lim = limit ? limit + 1 : 0;
     const one = async t => {
       if (T[t]) {
         if (!words.length && !(d1 || d2)) return [];
-        const c = await this.where(t, words, ex, d1, d2);
+        let c = await this.where(t, words, ex, d1, d2);
+        if (c !== null && isRcv(ntype) && t === '庫存異動') {   // 採購入庫／庫存異動兩個選項共用同一張表，在 SQL 就分開（不然先截筆數會漏）
+          const isrcv = "D.IMTHPO<>'' AND D.IMTHTY IN ('21','31','33','41')";
+          c = c.concat([ntype === '採購入庫' ? isrcv : `NOT (${isrcv})`]);
+        }
         return c === null ? [] : this.fetch(t, c, lim);
       }
       return this.masterSearch(t, words, ex);
@@ -292,6 +300,10 @@ class Live {
     const res = await Promise.all(types.map(one));
     let out = []; const more = [];
     types.forEach((t, i) => { let rows = res[i]; if (lim && rows.length > limit) { more.push(t); rows = rows.slice(0, limit); } out = out.concat(rows); });
+    if (ntype === '採購入庫' || ntype === '庫存異動') {   // 兩個選項共用同一個查詢，依標示分開
+      out = out.filter(r => r.ntype === ntype);
+      if (ntype === '採購入庫') for (let i = 0; i < more.length; i++) if (more[i] === '庫存異動') more[i] = '採購入庫';
+    }
     out.sort((a, b) => (b.dt || '').localeCompare(a.dt || ''));
     const notice = TRUNC.length ? '關鍵字比對到的代號超過 2 萬個，結果可能不完整，請加更精確的字' : ''; TRUNC.length = 0;
     return { rows: out, more, notice };
@@ -320,7 +332,7 @@ class Live {
     if (t === '庫存異動') nid = `IM|${cp}|${r.PL}|${r.TX}|${no}|${sq}`;
     else if (t === '採購變更') nid = `MPH|${cp}|${no}|${r.VR}|${sq}`;
     else nid = `${T[t].key}|${cp}|${no}|${sq}`;
-    const dt = ymd(r.DT); let title = '', meta = {};
+    const dt = ymd(r.DT); let title = '', meta = {}, nt = t;
     if (t === '請購') {
       const dn = m.dname(cp, r.DP);
       title = `請購 ${no}-${sq} ${r.DSC} / 請購人 ${m.ename(r.UR)}(${r.UR})` + (dn ? ` 部門 ${dn}` : '');
@@ -372,11 +384,13 @@ class Live {
         '部門': dn, '部門代號': r.DP, '傳票號碼': r.VO, '公司別': cp };
     } else if (t === '庫存異動') {
       const desc = m.mv.get(K(r.TX, r.TY)) || '', inm = m.iname(r.ITM), dn = m.dname(cp, r.DP);
-      title = `庫存異動 ${no}-${sq} ${desc} 料號 ${r.ITM} ${inm} 倉 ${m.whname(r.WH)}` + (dn ? ` 部門 ${dn}` : '');
-      meta = { '異動': desc, '料號': r.ITM, '品名': inm, '倉庫': m.whname(r.WH), '數量': r.QTY,
-        '來源採購單': withSq(r.PO, r.POSQ), '交運單': r.DN, '送退貨單': r.SNO, '部門': dn, '部門代號': r.DP, '廠別': r.PL, '公司別': cp };
+      const kind = (r.PO && RCV_TY[r.TY]) ? RCV_TY[r.TY] : null, po = withSq(r.PO, r.POSQ);
+      if (kind) { nt = '採購入庫'; title = `${kind === '退回' ? '入庫退回' : '採購入庫'} ${no}-${sq} ${desc} 採購單 ${po} 料號 ${r.ITM} ${inm} 數量 ${r.QTY} 倉 ${m.whname(r.WH)}`; }
+      else title = `庫存異動 ${no}-${sq} ${desc} 料號 ${r.ITM} ${inm} 倉 ${m.whname(r.WH)}` + (dn ? ` 部門 ${dn}` : '');
+      meta = { ...(kind ? { '入庫性質': kind } : {}), '異動': desc, '料號': r.ITM, '品名': inm, '倉庫': m.whname(r.WH), '數量': r.QTY,
+        '來源採購單': po, '交運單': r.DN, '送退貨單': r.SNO, '部門': dn, '部門代號': r.DP, '廠別': r.PL, '公司別': cp };
     }
-    return { id: nid, ntype: t, dt, code: no, seq: sq, title, meta, raw: r };
+    return { id: nid, ntype: nt, dt, code: no, seq: sq, title, meta, raw: r };
   }
 
   node(kind, code) {
@@ -473,7 +487,7 @@ class Live {
     } else if (t === '物料採購') {
       if (r.PR) jobs.push(['←', '物料請購', '物料請購', prJob(), 20]);
       jobs.push(['←', '物料請購', '物料請購', [`D.POCPCD=${L}`, `D.PORLPO=${lit(no)}`, `D.PORLPL=${num(sq)}`], 20]);
-      jobs.push(['→', '進貨/庫存異動', '庫存異動', [`D.IMTHPO=${lit(no)}`, `D.IMTHPL=${num(sq)}`], 50]);
+      jobs.push(['→', '採購入庫', '庫存異動', [`D.IMTHPO=${lit(no)}`, `D.IMTHPL=${num(sq)}`], 50]);
       jobs.push(['→', '變更歷史', '採購變更', [`L.POCPCD=${L}`, `L.POPONO=${lit(no)}`, `L.POPSEQ=${num(sq)}`], 20]);
     } else if (t === '採購變更') {
       jobs.push(['→', '目前的物料採購', '物料採購', [`D.POCPCD=${L}`, `D.POPONO=${lit(no)}`, `D.POPSEQ=${num(sq)}`], 5]);
@@ -486,6 +500,7 @@ class Live {
       if (r.INV) jobs.push(['→', '請款(同發票)', '請款', [`EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO=${lit(r.INV)})`], 20]);
     } else if (t === '庫存異動') {
       poJob('←', '來源採購', r.PO, r.POSQ);
+      if (r.PO && RCV_TY[r.TY]) jobs.push(['↔', '同採購項次的入庫／退回', '庫存異動', [`D.IMTHPO=${lit(r.PO)}`, `D.IMTHPL=${num(r.POSQ || 0)}`], 50]);
       jobs.push(['→', '請款', '請款', rpBySource(`A.APTSXC=${lit(r.TX)} AND A.APTSNO=${lit(no)} AND A.APTSNL=${num(sq)}`), 20]);
     } else if (t === '請款') {
       const src = await this.q(`SELECT DISTINCT APTSNC,APPLCD,APTSXC,APTSNO,APTSNL FROM PRDDTA.APPADP WHERE APCPCD=${L} AND APPMNO=${lit(no)} AND APTSNO<>'' FETCH FIRST 300 ROWS ONLY`);
@@ -493,7 +508,7 @@ class Live {
       const rp = src.filter(s => s.APTSNO.startsWith('RP'));
       const im = src.filter(s => s.APTSXC && !gi.includes(s) && !rp.includes(s));
       if (gi.length) jobs.push(['←', '來源收驗', '收驗', [`D.PRCPCD=${L}`, '(' + gi.slice(0, 100).map(s => `(D.PRITNO=${lit(s.APTSNO)} AND D.PRITSQ=${num(s.APTSNL || 0)})`).join(' OR ') + ')'], 100]);
-      if (im.length) jobs.push(['←', '來源進貨/庫存異動', '庫存異動', [`D.IMCPCD=${L}`, '(' + im.slice(0, 100).map(s =>
+      if (im.length) jobs.push(['←', '來源採購入庫', '庫存異動', [`D.IMCPCD=${L}`, '(' + im.slice(0, 100).map(s =>
         '(' + (s.APPLCD ? `D.IMPLCD=${lit(s.APPLCD)} AND ` : '') +   // 帶廠別才走得到索引（8 秒 → 0.2 秒）
         `D.IMTHTX=${lit(s.APTSXC)} AND D.IMTHNO=${lit(s.APTSNO)} AND D.IMTHSQ=${num(s.APTSNL || 0)})`).join(' OR ') + ')'], 100]);
       if (rp.length) jobs.push(['←', '沖銷的預付請款', '請款', [`H.APCPCD=${L}`, inlist('H.APPMNO', uniqSorted(rp.map(s => s.APTSNO)))], 50]);
@@ -541,6 +556,12 @@ class Live {
     } else if (t === '收驗') {
       if (!rels.some(x => x[2].ntype === '請款')) rels.push(['→', '請款', noneRec('尚未請款')]);
     } else if (t === '請款') {
+      const ri = [...new Set(rels.filter(x => x[2].ntype === '採購入庫' && x[2].raw.PO).map(x => `${x[2].raw.PO}\u0001${String(x[2].raw.POSQ || 0)}`))].sort().slice(0, 100).map(k => k.split('\u0001'));
+      if (ri.length) {   // 採購入庫 → 物料採購 → 物料請購
+        await runJobs([['←', '物料採購', '物料採購', [`D.POCPCD=${L}`, '(' + ri.map(([a, b]) => `(D.POPONO=${lit(a)} AND D.POPSEQ=${num(b)})`).join(' OR ') + ')'], 100]]);
+        const prs = [...new Set(rels.filter(x => x[2].ntype === '物料採購' && x[2].raw.PR).map(x => `${x[2].raw.PR}\u0001${String(x[2].raw.PRSQ || 0)}`))].sort().slice(0, 100).map(k => k.split('\u0001'));
+        if (prs.length) await runJobs([['←', '物料請購', '物料請購', [`D.POCPCD=${L}`, '(' + prs.map(([a, b]) => `(D.POPRNO=${lit(a)} AND D.PORLSQ=${num(b)})`).join(' OR ') + ')'], 100]]);
+      }
       const rc = rels.filter(x => x[2].ntype === '收驗' && (x[2].raw.PO || '').startsWith('GP')).map(x => x[2].raw);
       const prs = [...new Set(rc.map(i => `${i.PO}\u0001${String(i.POSQ || 0)}`))].sort().slice(0, 100).map(k => k.split('\u0001'));
       if (prs.length) {
@@ -548,10 +569,41 @@ class Live {
         await runJobs([['←', '採購', '採購', cd, 100], ['←', '請購', '請購', cd, 100]]);
       }
     }
-    if (t === '物料採購') {   // 第二段：用剛查到的進貨/庫存異動，找請款明細指向它們的請款單
-      const ims = rels.filter(x => x[2].ntype === '庫存異動').map(x => x[2].raw).slice(0, 100);
+    const rcvState = (ims, qty) => {   // 入庫／退回彙總（退回不算入庫）
+      const sm = f => ims.filter(i => f(i.TY)).reduce((x, i) => x + fnum(i.QTY), 0);
+      const a = sm(y => y === '33'), b = sm(y => y === '31'), ret = sm(y => y === '41');
+      const got = Math.max(a, b) - ret, nIn = ims.filter(i => i.TY === '31' || i.TY === '33').length, wait = ims.filter(i => i.TY === '21').length;
+      const g = n => String(Math.round(n * 1e6) / 1e6);
+      const txt = nIn ? `已入庫 ${nIn} 筆，淨入庫 ${g(got)}` + (ret ? `（含退回 ${g(ret)}）` : '') + (qty ? ` / 訂單 ${g(qty)}` : '')
+        : (wait ? '已接收待檢、尚未入庫' : (ret ? '只有入庫退回、尚未入庫' : '尚未入庫'));
+      return [txt, nIn > 0, got];
+    };
+    const mpoStatus = pos => {   // 物料請購／採購：入庫、請款狀態＋「尚未…」提示
+      const ims = rels.filter(x => isRcv(x[2].ntype)).map(x => x[2].raw);
+      const qty = pos.reduce((x, p) => x + fnum(p.QTY), 0);
+      const [txt, hasIn] = rcvState(ims, qty);
+      const rp = rels.filter(x => x[2].ntype === '請款').map(x => x[2].raw);
+      me.meta = Object.assign({ '入庫狀態': txt, '請款狀態': rp.length ? `已請款 ${rp.length} 張：` + rp.slice(0, 10).map(x => x.NO).join('、') : (hasIn ? '尚未請款' : '尚未請款（尚未入庫）') }, me.meta);
+      if (!hasIn) rels.push(['→', '採購入庫', noneRec('尚未入庫')]);
+      if (!rp.length) rels.push(['→', '請款', noneRec('尚未請款')]);
+    };
+    if (t === '物料請購') {
+      const pos = rels.filter(x => x[2].ntype === '物料採購').map(x => x[2].raw);
+      if (!pos.length && !r.PO) { me.meta = Object.assign({ '採購狀態': '尚未轉採購' }, me.meta); rels.push(['→', '物料採購', noneRec('尚未轉採購')]); }
+      else if (pos.length) await runJobs([['→', '採購入庫', '庫存異動', [`D.IMCPCD=${L}`, '(' + pos.slice(0, 20).map(p => `(D.IMTHPO=${lit(p.NO)} AND D.IMTHPL=${num(p.SQ)})`).join(' OR ') + ')'], 50]]);
+    }
+    if (t === '物料採購' || t === '物料請購') {   // 第二段：用剛查到的採購入庫／庫存異動，找請款明細指向它們的請款單
+      const ims = rels.filter(x => isRcv(x[2].ntype)).map(x => x[2].raw).slice(0, 100);
       if (ims.length) await runJobs([['→', '請款', '請款', rpBySource('(' + ims.map(i =>
         `(A.APTSXC=${lit(i.TX)} AND A.APTSNO=${lit(i.NO)} AND A.APTSNL=${num(i.SQ)})`).join(' OR ') + ')'), 20]]);
+      const pp = t === '物料採購' ? [r] : rels.filter(x => x[2].ntype === '物料採購').map(x => x[2].raw);
+      if (t === '物料採購' || pp.length) mpoStatus(pp);
+    } else if (t === '庫存異動' && me.ntype === '採購入庫') {   // 採購入庫往前連到物料採購／物料請購、往後看請款
+      const pos = rels.filter(x => x[2].ntype === '物料採購').map(x => x[2].raw);
+      const prs = [...new Set(pos.filter(p => p.PR).map(p => `${p.PR}\u0001${String(p.PRSQ || 0)}`))].sort().slice(0, 20).map(k => k.split('\u0001'));
+      if (prs.length) await runJobs([['←', '物料請購', '物料請購', [`D.POCPCD=${L}`, '(' + prs.map(([a, b]) => `(D.POPRNO=${lit(a)} AND D.PORLSQ=${num(b)})`).join(' OR ') + ')'], 20]]);
+      if (!rels.some(x => x[2].ntype === '請款')) rels.push(['→', '請款', noneRec('尚未請款')]);
+      if (r.TY === '41') me.meta = Object.assign({ '入庫狀態': '入庫退回（不算入庫）' }, me.meta);
     }
     // 主檔節點
     for (const f of ['VD', 'OB']) if (r[f]) add('→', '廠商/對象', [this.node('PARTY', r[f])]);
@@ -566,7 +618,7 @@ class Live {
 // ------------------------------------------------------------------ 匯出：請購→採購→進貨(收驗)→請款→付款 一組一列（同 erp_live.py 的 _chain_rows）
 const CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購大備註', '請購小備註',
   '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購大備註', '採購小備註',
-  '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨小備註',
+  '進貨/收驗單號', '進貨日期', '進貨數量', '入庫性質', '發票', '進貨小備註',
   '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
   '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果'];
 
@@ -583,7 +635,7 @@ async function chainRows(L, recs, pay = true) {
     const R = r.raw, t = r.ntype, cp = R.CP || '';
     if (t === '請購' || t === '物料請購') { if (!addpo(cp, R.PO, R.POSQ, r)) loose.push(r); }
     else if (t === '採購' || t === '物料採購' || t === '採購變更') addpo(cp, R.NO, R.SQ, r);
-    else if (t === '收驗' || t === '庫存異動') { if (!addpo(cp, R.PO, R.POSQ, r) && t === '收驗') loose.push(r); }
+    else if (t === '收驗' || t === '庫存異動' || t === '採購入庫') { if (!addpo(cp, R.PO, R.POSQ, r) && t === '收驗') loose.push(r); }
     else if (t === '請款') rpSeed.set(K(cp, R.NO), r);
     else if (t === '付款') paySeed.push(r);
   }
@@ -747,8 +799,8 @@ function chainRow(kind, reqs, po, pokey, rc, rp, hits) {
     '採購單號': po ? nosq(po) : (pokey ? `${pokey[1]}-${pokey[2]}` : ''), '採購日期': po ? po.dt : '', '廠商': g(po, '廠商'),
     '採購數量': g(po, '採購數量') || g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購大備註': g(po, '大備註'), '採購小備註': g(po, '小備註'),
     '進貨/收驗單號': rc ? nosq(rc) : '', '進貨日期': rc ? rc.dt : '',
-    '進貨數量': rc ? (g(rc, '驗收數量') || g(rc, '數量')) : '', '發票': g(rc, '發票'),
-    '進貨小備註': rc ? (g(rc, '小備註') || g(rc, '大備註') || (rc.ntype === '庫存異動' ? g(rc, '異動') : '')) : '',
+    '進貨數量': rc ? (g(rc, '驗收數量') || g(rc, '數量')) : '', '入庫性質': rc ? g(rc, '入庫性質') : '', '發票': g(rc, '發票'),
+    '進貨小備註': rc ? (g(rc, '小備註') || g(rc, '大備註') || (isRcv(rc.ntype) ? g(rc, '異動') : '')) : '',
     '請款單號': rp ? rp.code : '', '請款日期': rp ? rp.dt : '', '請款金額': g(rp, '金額'),
     '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款小備註': g(rp, '小備註'),
     '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', _rp: rp,
@@ -760,10 +812,13 @@ Live.prototype.chainRows = function (recs) { return chainRows(this, recs); };
 // ------------------------------------------------------------------ 2026-12-24 新功能（由 src/erp_live.py 移植）
 async function pendingLists(L, recs) {
   const out = { '未採購': [], '未驗收': [], '未請款': [] };
-  for (const r of await chainRows(L, recs, false)) {
+  const rows = await chainRows(L, recs, false);
+  const got = new Set(rows.filter(r => r['進貨/收驗單號'] && ['', '入庫'].includes(r['入庫性質'] || '')).map(r => r['採購單號']));   // 已有真正入庫／驗收的採購項次
+  for (const r of rows) {
+    const noin = !r['進貨/收驗單號'] || (['退回', '接收待檢'].includes(r['入庫性質']) && !got.has(r['採購單號']));   // 退回、只接收未入庫都不算入庫
     if (r['請購單號'] && !r['採購單號']) out['未採購'].push(r);
-    else if (r['採購單號'] && !r['進貨/收驗單號']) out['未驗收'].push(r);
-    else if (r['進貨/收驗單號'] && !r['請款單號']) out['未請款'].push(r);
+    else if (r['採購單號'] && noin) out['未驗收'].push(r);
+    else if (r['進貨/收驗單號'] && !r['請款單號'] && !noin) out['未請款'].push(r);
   }
   return out;
 }
@@ -773,7 +828,7 @@ async function priceHistory(L, item, limit = 60) {
   for (const [t, col] of [['採購', 'D.PRITMN'], ['物料採購', 'D.POITEM']]) {
     for (const x of await L.fetch(t, [`${col}=${lit(item)}`], limit, null, false)) {
       const q = fnum(x.raw.QTY), a = fnum(x.raw.AMT);
-      out.push({ dt: x.dt || '', ntype: t, code: x.code, seq: String(x.seq), vendor: x.meta['廠商'] || '', qty: q, amt: a, unit: q ? Math.round(a / q * 100) / 100 : 0, id: x.id });
+      out.push({ dt: x.dt || '', ntype: t, code: x.code, seq: String(x.seq), vendor: x.meta['廠商'] || '', qty: q, amt: a, unit: q ? Math.round(a / q * 100) / 100 : 0, rcv: fnum(t === '物料採購' ? x.raw.INQ : x.raw.RCV), id: x.id });
     }
   }
   out.sort((a, b) => a.dt < b.dt ? 1 : a.dt > b.dt ? -1 : 0);

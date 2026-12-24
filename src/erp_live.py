@@ -8,7 +8,7 @@
 #    中文（品名/部門/倉庫/異動別）先在本機主檔快取換成代號再用 IN 查（走索引，0.1～1 秒）。
 #  - 名稱解析（廠商/員工/部門/倉庫/異動別/品名）用啟動時載入的主檔快取，不再 JOIN。
 #  - 開 N 條連線（ErpServer 常駐，2026-12-17 起 N 條共用一個 JVM）平行查各類別。
-import os, re, sys, json, io, threading, queue
+import os, re, sys, json, io, math, threading, queue
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from erp_client import Erp, ErpError, open_erps, lit, like
@@ -200,7 +200,11 @@ def cache_spec(t):
 def chunks(xs, n=500):
     xs = list(xs)
     for i in range(0, len(xs), n): yield xs[i:i + n]
-ALL_TYPES = DOC_TYPES + ['廠商', '品項', '倉庫', '人員', '部門']
+# 2026-12-24 採購入庫：物料採購的入庫存在 IMITHP（異動碼 FB 採購入庫確認＝類型 33，退回 GA＝41；21 接收、31 檢驗入庫），
+# 用 IMTHPO/IMTHPL 對回採購單。查詢仍走「庫存異動」規格，rec() 依類型與採購單把它標成 ntype『採購入庫』（單號 id 不變）。
+RCV_TY = {'21': '接收待檢', '31': '入庫', '33': '入庫', '41': '退回'}
+RCV_TYPES = ('庫存異動', '採購入庫')
+ALL_TYPES = [t for t in DOC_TYPES if t != '庫存異動'] + ['採購入庫', '庫存異動', '廠商', '品項', '倉庫', '人員', '部門']
 
 NET_ERR = ('timed out', 'timeout', 'establish the connection', 'connection refused', 'connection reset', 'unknownhost', 'no route', 'network')
 
@@ -547,7 +551,7 @@ class Live:
     def search(self, text, ntype='全部', excl='', d1='', d2='', limit=300):
         """回傳 (records, more_flag_by_type)。limit=0 不限。"""
         words, ex = text.split(), excl.split()
-        types = ALL_TYPES if ntype == '全部' else [ntype]
+        types = [x for x in ALL_TYPES if x != '採購入庫'] if ntype == '全部' else ['庫存異動' if ntype == '採購入庫' else ntype]
         self.load_rmk()
         lim = limit + 1 if limit else 0
         errors = {}
@@ -557,6 +561,9 @@ class Live:
                     if not words and not (d1 or d2): return t, []
                     if t in self._tc: return t, self._search_cached(t, words, ex, d1, d2, lim)
                     c = self.where(t, words, ex, d1, d2)
+                    if c is not None and ntype in RCV_TYPES and t == '庫存異動':   # 採購入庫／庫存異動兩個選項共用同一張表，在 SQL 就分開（不然先截筆數會漏）
+                        isrcv = "D.IMTHPO<>'' AND D.IMTHTY IN ('21','31','33','41')"
+                        c = c + [isrcv if ntype == '採購入庫' else f"NOT ({isrcv})"]
                     return t, ([] if c is None else self.fetch(t, c, lim))
                 return t, self.master_search(t, words, ex)
             except Exception as e:            # 某一類查失敗不影響其他類（2026-12-14）
@@ -565,6 +572,9 @@ class Live:
         for t, rows in self.ex.map(one, types):
             if lim and len(rows) > limit: more[t] = True; rows = rows[:limit]
             out += rows
+        if ntype in RCV_TYPES:   # 採購入庫／庫存異動兩個選項共用同一個查詢，依標示分開
+            out = [r for r in out if r['ntype'] == ntype]
+            if ntype == '採購入庫' and '庫存異動' in more: more = {'採購入庫': more['庫存異動']}
         out.sort(key=lambda r: r['dt'] or '', reverse=True)
         self.notice = '關鍵字比對到的代號超過 2 萬個，結果可能不完整，請加更精確的字' if TRUNC else ''; TRUNC.clear()
         self.last_errors = errors
@@ -601,7 +611,7 @@ class Live:
             nid = f"MPH|{cp}|{no}|{r['VR']}|{sq}"
         else:
             nid = f"{T[t]['key']}|{cp}|{no}|{sq}"
-        dt = ymd(r['DT']); meta = {}
+        dt = ymd(r['DT']); meta = {}; nt = t
         if t == '請購':
             dn = m.dname(cp, r['DP'])
             title = f"請購 {no}-{sq} {r['DSC']} / 請購人 {m.ename(r['UR'])}({r['UR']})" + (f" 部門 {dn}" if dn else '')
@@ -654,11 +664,17 @@ class Live:
                     '部門': dn, '部門代號': r['DP'], '傳票號碼': r['VO'], '公司別': cp}
         elif t == '庫存異動':
             desc = m.mv.get((r['TX'], r['TY']), ''); inm = m.iname(r['ITM']); dn = m.dname(cp, r['DP'])
-            title = f"庫存異動 {no}-{sq} {desc} 料號 {r['ITM']} {inm} 倉 {m.whname(r['WH'])}" + (f" 部門 {dn}" if dn else '')
-            meta = {'異動': desc, '料號': r['ITM'], '品名': inm, '倉庫': m.whname(r['WH']), '數量': r['QTY'],
-                    '來源採購單': r['PO'] + (f"-{r['POSQ']}" if r['PO'] else ''), '交運單': r['DN'], '送退貨單': r['SNO'],
+            kind = RCV_TY.get(r['TY']) if (r['PO'] and r['TY'] in RCV_TY) else None
+            po = r['PO'] + (f"-{r['POSQ']}" if r['PO'] else '')
+            if kind:   # 採購入庫（物料採購）：退回另標，不算入庫
+                nt = '採購入庫'
+                title = f"{'入庫退回' if kind == '退回' else '採購入庫'} {no}-{sq} {desc} 採購單 {po} 料號 {r['ITM']} {inm} 數量 {r['QTY']} 倉 {m.whname(r['WH'])}"
+            else:
+                title = f"庫存異動 {no}-{sq} {desc} 料號 {r['ITM']} {inm} 倉 {m.whname(r['WH'])}" + (f" 部門 {dn}" if dn else '')
+            meta = {**({'入庫性質': kind} if kind else {}), '異動': desc, '料號': r['ITM'], '品名': inm, '倉庫': m.whname(r['WH']), '數量': r['QTY'],
+                    '來源採購單': po, '交運單': r['DN'], '送退貨單': r['SNO'],
                     '部門': dn, '部門代號': r['DP'], '廠別': r['PL'], '公司別': cp}
-        return dict(id=nid, ntype=t, dt=dt, code=no, seq=sq, title=title, meta=meta, raw=r)
+        return dict(id=nid, ntype=nt, dt=dt, code=no, seq=sq, title=title, meta=meta, raw=r)
 
     def node(self, kind, code):
         m = self.m
@@ -758,7 +774,7 @@ class Live:
             if r['PR']:
                 jobs.append(('←', '物料請購', '物料請購', [f"D.POCPCD={L}", f"D.POPRNO={lit(r['PR'])}"] + ([f"D.PORLSQ={num(r['PRSQ'])}"] if r['PRSQ'] else []), 20))
             jobs.append(('←', '物料請購', '物料請購', [f"D.POCPCD={L}", f"D.PORLPO={lit(no)}", f"D.PORLPL={num(sq)}"], 20))
-            jobs.append(('→', '進貨/庫存異動', '庫存異動', [f"D.IMTHPO={lit(no)}", f"D.IMTHPL={num(sq)}"], 50))
+            jobs.append(('→', '採購入庫', '庫存異動', [f"D.IMTHPO={lit(no)}", f"D.IMTHPL={num(sq)}"], 50))
             jobs.append(('→', '變更歷史', '採購變更', [f"L.POCPCD={L}", f"L.POPONO={lit(no)}", f"L.POPSEQ={num(sq)}"], 20))
         elif t == '採購變更':
             jobs.append(('→', '目前的物料採購', '物料採購', [f"D.POCPCD={L}", f"D.POPONO={lit(no)}", f"D.POPSEQ={num(sq)}"], 5))
@@ -774,6 +790,8 @@ class Live:
                 jobs.append(('→', '請款(同發票)', '請款', [f"EXISTS (SELECT 1 FROM PRDDTA.APPACP C WHERE C.APCPCD=H.APCPCD AND C.APPMNO=H.APPMNO AND C.APCFNO={lit(r['INV'])})"], 20))
         elif t == '庫存異動':
             po_job('←', '來源採購', r['PO'], r['POSQ'])
+            if r['PO'] and r['TY'] in RCV_TY:   # 同採購單項次的其他入庫／退回
+                jobs.append(('↔', '同採購項次的入庫／退回', '庫存異動', [f"D.IMTHPO={lit(r['PO'])}", f"D.IMTHPL={num(r['POSQ'] or 0)}"], 50))
             jobs.append(('→', '請款', '請款', rp_by_source(f"A.APTSXC={lit(r['TX'])} AND A.APTSNO={lit(no)} AND A.APTSNL={num(sq)}"), 20))
         elif t == '請款':
             # 來源單據：明細 APPADP 的 來源異動代號/單號/行項
@@ -784,7 +802,7 @@ class Live:
             if gi:
                 jobs.append(('←', '來源收驗', '收驗', [f"D.PRCPCD={L}", '(' + ' OR '.join(f"(D.PRITNO={lit(s['APTSNO'])} AND D.PRITSQ={num(s['APTSNL'] or 0)})" for s in gi[:100]) + ')'], 100))
             if im:
-                jobs.append(('←', '來源進貨/庫存異動', '庫存異動', [f"D.IMCPCD={L}", '(' + ' OR '.join(
+                jobs.append(('←', '來源採購入庫', '庫存異動', [f"D.IMCPCD={L}", '(' + ' OR '.join(
                     "(" + (f"D.IMPLCD={lit(s['APPLCD'])} AND " if s['APPLCD'] else '') +   # 帶廠別才走得到索引（8 秒 → 0.2 秒）
                     f"D.IMTHTX={lit(s['APTSXC'])} AND D.IMTHNO={lit(s['APTSNO'])} AND D.IMTHSQ={num(s['APTSNL'] or 0)})" for s in im[:100]) + ')'], 100))
             if rp:
@@ -832,16 +850,53 @@ class Live:
         elif t == '收驗':
             if not any(x['ntype'] == '請款' for a, rel, x in rels): rels.append(('→', '請款', none_rec('尚未請款')))
         elif t == '請款':
+            ri = sorted({(x['raw']['PO'], str(x['raw']['POSQ'] or 0)) for a, rel, x in rels if x['ntype'] == '採購入庫' and x['raw']['PO']})[:100]
+            if ri:   # 採購入庫 → 物料採購 → 物料請購
+                run_jobs([('←', '物料採購', '物料採購', [f"D.POCPCD={L}", '(' + ' OR '.join(f"(D.POPONO={lit(a)} AND D.POPSEQ={num(b)})" for a, b in ri) + ')'], 100)])
+                prs = sorted({(x['raw']['PR'], str(x['raw']['PRSQ'] or 0)) for a, rel, x in rels if x['ntype'] == '物料採購' and x['raw']['PR']})[:100]
+                if prs: run_jobs([('←', '物料請購', '物料請購', [f"D.POCPCD={L}", '(' + ' OR '.join(f"(D.POPRNO={lit(a)} AND D.PORLSQ={num(b)})" for a, b in prs) + ')'], 100)])
             rc = [x['raw'] for a, rel, x in rels if x['ntype'] == '收驗' and (x['raw']['PO'] or '').startswith('GP')]
             prs = sorted({(i['PO'], str(i['POSQ'] or 0)) for i in rc})[:100]
             if prs:
                 cd = [f"D.PRCPCD={L}", '(' + ' OR '.join(f"(D.PRPONO={lit(a)} AND D.PRPOSQ={num(b)})" for a, b in prs) + ')']
                 run_jobs([('←', '採購', '採購', cd, 100), ('←', '請購', '請購', cd, 100)])
-        if t == '物料採購':   # 第二段：用剛查到的進貨/庫存異動，找請款明細指向它們的請款單
-            ims = [x['raw'] for _, _, x in rels if x['ntype'] == '庫存異動'][:100]
+        def rcv_state(ims, qty):   # 入庫／退回彙總（退回不算入庫）
+            def sm(f): return sum(_f(i['QTY']) for i in ims if f(i['TY']))
+            g = lambda x: f"{x:.6f}".rstrip('0').rstrip('.')
+            a, b, ret = sm(lambda y: y == '33'), sm(lambda y: y == '31'), sm(lambda y: y == '41')
+            got = max(a, b) - ret; n_in = sum(1 for i in ims if i['TY'] in ('31', '33'))
+            wait = sum(1 for i in ims if i['TY'] == '21')
+            txt = (f"已入庫 {n_in} 筆，淨入庫 {g(got)}" + (f"（含退回 {g(ret)}）" if ret else '') + (f" / 訂單 {g(qty)}" if qty else '')) if n_in else \
+                  ('已接收待檢、尚未入庫' if wait else ('只有入庫退回、尚未入庫' if ret else '尚未入庫'))
+            return txt, bool(n_in), got
+        def mpo_status(pos):   # 物料請購／採購：入庫、請款狀態＋「尚未…」提示
+            ims = [x['raw'] for _, _, x in rels if x['ntype'] in RCV_TYPES]
+            qty = sum(_f(p.get('QTY')) for p in pos)
+            txt, has_in, _ = rcv_state(ims, qty)
+            rp = [x['raw'] for a, rel, x in rels if x['ntype'] == '請款']
+            me['meta'] = {'入庫狀態': txt, '請款狀態': (f"已請款 {len(rp)} 張：" + '、'.join(x['NO'] for x in rp[:10])) if rp else ('尚未請款（尚未入庫）' if not has_in else '尚未請款'), **me['meta']}
+            if not has_in: rels.append(('→', '採購入庫', none_rec('尚未入庫')))
+            if not rp: rels.append(('→', '請款', none_rec('尚未請款')))
+        if t == '物料請購':
+            pos = [x['raw'] for _, _, x in rels if x['ntype'] == '物料採購']
+            if not pos and not r['PO']:
+                me['meta'] = {'採購狀態': '尚未轉採購', **me['meta']}; rels.append(('→', '物料採購', none_rec('尚未轉採購')))
+            elif pos:
+                run_jobs([('→', '採購入庫', '庫存異動', [f"D.IMCPCD={L}", '(' + ' OR '.join(f"(D.IMTHPO={lit(p['NO'])} AND D.IMTHPL={num(p['SQ'])})" for p in pos[:20]) + ')'], 50)])
+        if t in ('物料採購', '物料請購'):   # 第二段：用剛查到的採購入庫／庫存異動，找請款明細指向它們的請款單
+            ims = [x['raw'] for _, _, x in rels if x['ntype'] in RCV_TYPES][:100]
             if ims:
                 run_jobs([('→', '請款', '請款', rp_by_source('(' + ' OR '.join(
                     f"(A.APTSXC={lit(i['TX'])} AND A.APTSNO={lit(i['NO'])} AND A.APTSNL={num(i['SQ'])})" for i in ims) + ')'), 20)])
+            if t == '物料採購' or any(x['ntype'] == '物料採購' for _, _, x in rels):
+                mpo_status([r] if t == '物料採購' else [x['raw'] for _, _, x in rels if x['ntype'] == '物料採購'])
+        elif t == '庫存異動' and me['ntype'] == '採購入庫':   # 採購入庫往前連到物料採購／物料請購、往後看請款
+            pos = [x['raw'] for _, _, x in rels if x['ntype'] == '物料採購']
+            prs = sorted({(p['PR'], str(p['PRSQ'] or 0)) for p in pos if p['PR']})[:20]
+            if prs:
+                run_jobs([('←', '物料請購', '物料請購', [f"D.POCPCD={L}", '(' + ' OR '.join(f"(D.POPRNO={lit(a)} AND D.PORLSQ={num(b)})" for a, b in prs) + ')'], 20)])
+            if not any(x['ntype'] == '請款' for _, _, x in rels): rels.append(('→', '請款', none_rec('尚未請款')))
+            if r['TY'] == '41': me['meta'] = {'入庫狀態': '入庫退回（不算入庫）', **me['meta']}
         # 主檔節點
         for f in ('VD', 'OB'):
             if r.get(f): add('→', '廠商/對象', [self.node('PARTY', r[f])])
@@ -853,10 +908,14 @@ class Live:
             if r.get(f): add('→', '部門', [self.node('DEPT', r[f])])
         return me, rels
 
+def _f(v):
+    try: return float(str(v).replace(',', '').strip() or 0)
+    except ValueError: return 0.0
+
 # ------------------------------------------------------------------ 匯出：請購→採購→進貨(收驗)→請款 一組一列（2026-12-11）
 CHAIN_COLS = ['類型', '請購單號', '請購日期', '請購人', '請購部門', '品名', '規格', '請購數量', '請購大備註', '請購小備註',
               '採購單號', '採購日期', '廠商', '採購數量', '採購金額', '採購大備註', '採購小備註',
-              '進貨/收驗單號', '進貨日期', '進貨數量', '發票', '進貨小備註',
+              '進貨/收驗單號', '進貨日期', '進貨數量', '入庫性質', '發票', '進貨小備註',
               '請款單號', '請款日期', '請款金額', '請款人', '請款摘要', '請款小備註',
               '付款單號', '付款日期', '本張沖銷金額', '付款單總額', '符合的搜尋結果']
 
@@ -879,7 +938,7 @@ def _chain_rows(L, recs, pay=True):
             if not addpo(cp, R.get('PO'), R.get('POSQ'), r): loose.append(r)
         elif t in ('採購', '物料採購', '採購變更'):
             addpo(cp, R['NO'], R['SQ'], r)
-        elif t in ('收驗', '庫存異動'):
+        elif t in ('收驗', '庫存異動', '採購入庫'):
             if not addpo(cp, R.get('PO'), R.get('POSQ'), r) and t == '收驗': loose.append(r)
         elif t == '請款':
             rp_seed[(cp, R['NO'])] = r
@@ -1053,8 +1112,8 @@ def _row(kind, reqs, po, pokey, rc, rp, hits):
         '採購單號': po_no, '採購日期': po['dt'] if po else '', '廠商': g(po, '廠商'),
         '採購數量': g(po, '採購數量') or g(po, '訂單數量'), '採購金額': g(po, '金額'), '採購大備註': g(po, '大備註'), '採購小備註': g(po, '小備註'),
         '進貨/收驗單號': nosq(rc) if rc else '', '進貨日期': rc['dt'] if rc else '',
-        '進貨數量': (g(rc, '驗收數量') or g(rc, '數量')) if rc else '', '發票': g(rc, '發票'),
-        '進貨小備註': (g(rc, '小備註') or g(rc, '大備註') or (g(rc, '異動') if rc and rc['ntype'] == '庫存異動' else '')) if rc else '',
+        '進貨數量': (g(rc, '驗收數量') or g(rc, '數量')) if rc else '', '入庫性質': g(rc, '入庫性質') if rc else '', '發票': g(rc, '發票'),
+        '進貨小備註': (g(rc, '小備註') or g(rc, '大備註') or (g(rc, '異動') if rc and rc['ntype'] in RCV_TYPES else '')) if rc else '',
         '請款單號': rp['code'] if rp else '', '請款日期': rp['dt'] if rp else '', '請款金額': g(rp, '金額'),
         '請款人': g(rp, '請款人'), '請款摘要': g(rp, '摘要'), '請款小備註': g(rp, '小備註'),
         '付款單號': '', '付款日期': '', '本張沖銷金額': '', '付款單總額': '', '_rp': rp,
@@ -1067,15 +1126,14 @@ Live.chain_rows = _chain_rows
 def pending_lists(L, recs):
     """未結清單：把搜尋結果展開成流程後，找出卡在哪一關的列（依搜尋結果推算，非 ERP 結案狀態）。"""
     out = {'未採購': [], '未驗收': [], '未請款': []}
-    for r in L.chain_rows(recs, pay=False):   # 分類只看請購／採購／進貨／請款單號，不需要付款
+    rows = L.chain_rows(recs, pay=False)   # 分類只看請購／採購／進貨／請款單號，不需要付款
+    got = {r['採購單號'] for r in rows if r['進貨/收驗單號'] and r.get('入庫性質') in ('', '入庫')}   # 已有真正入庫／驗收的採購項次
+    for r in rows:
+        noin = not r['進貨/收驗單號'] or (r.get('入庫性質') in ('退回', '接收待檢') and r['採購單號'] not in got)   # 退回、只接收未入庫都不算入庫
         if r['請購單號'] and not r['採購單號']: out['未採購'].append(r)
-        elif r['採購單號'] and not r['進貨/收驗單號']: out['未驗收'].append(r)
-        elif r['進貨/收驗單號'] and not r['請款單號']: out['未請款'].append(r)
+        elif r['採購單號'] and noin: out['未驗收'].append(r)
+        elif r['進貨/收驗單號'] and not r['請款單號'] and not noin: out['未請款'].append(r)
     return out
-
-def _f(v):
-    try: return float(str(v).replace(',', '').strip() or 0)
-    except ValueError: return 0.0
 
 def price_history(L, item, limit=60):
     """某料號歷次採購（事務＋物料）：日期、廠商、數量、金額、推算單價（金額÷數量，可能含稅，僅供參考）。"""
@@ -1084,7 +1142,8 @@ def price_history(L, item, limit=60):
         for x in L.fetch(t, [f"{col}={lit(item)}"], limit, rmk=False):
             raw = x['raw']; q, a = _f(raw.get('QTY')), _f(raw.get('AMT'))
             out.append({'dt': x['dt'] or '', 'ntype': t, 'code': x['code'], 'seq': str(x['seq']), 'vendor': x['meta'].get('廠商', ''),
-                        'qty': q, 'amt': a, 'unit': round(a / q, 2) if q else 0, 'id': x['id']})
+                        'qty': q, 'amt': a, 'unit': math.floor(a / q * 100 + 0.5) / 100 if q else 0,   # 與手機版 Math.round 同樣四捨五入（Python round 是銀行家進位，差 0.01）
+                         'rcv': _f(raw.get('INQ') if t == '物料採購' else raw.get('RCV')), 'id': x['id']})
     out.sort(key=lambda r: r['dt'], reverse=True)
     return out[:limit]
 
