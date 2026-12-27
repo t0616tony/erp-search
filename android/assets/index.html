@@ -213,7 +213,8 @@ async function search() {
     const { rows, more, notice, errors } = await live.search(text, ty, ex, d1, d2, lim);
     if (my !== seq) return;
     remember(text);
-    lastRows = rows; lastErr = errors || []; lastKey = errors && errors.length ? '' : JSON.stringify([text, ty, ex, d1, d2, lim]);   // 有類別沒查完時不當成可重用的結果 shown = 0; listScroll = 0; stack.length = 0; showList();
+    lastRows = rows; lastErr = errors || []; lastKey = errors && errors.length ? '' : JSON.stringify([text, ty, ex, d1, d2, lim]);   // 有類別沒查完時不當成可重用的結果
+    shown = 0; listScroll = 0; stack.length = 0; showList();
     let msg = `找到 ${rows.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`;
     if (more.length) msg += `；${more.join('、')} 超過上限，只列最新`;
     if (notice) msg += `；⚠ ${notice}`;
