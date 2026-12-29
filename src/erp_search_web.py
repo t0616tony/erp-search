@@ -53,6 +53,7 @@ class Session:
         self.status, self.last = '連線 ERP 中…（只讀，不會修改資料）', time.time()
         self.ip, self.since, self.nsearch = '', time.time(), 0
         self.lastsearch = None   # (條件 key, 結果, 時間)：未結清單重用，不重查
+        self.job = None          # 目前的分段搜尋
 
     def connect(self, cred=None):
         self.connecting, self.error, self.needcred = True, '', False
@@ -165,6 +166,29 @@ class H(BaseHTTPRequestHandler):
                 S.lastsearch = ((q, ty, ex, d1, d2, lim), rows, time.time(), list(getattr(L, 'last_errors', {}) or {}))
                 if SERVER: S.nsearch += 1; event(f'搜尋 {S.user}：{len(rows)} 筆，{time.time() - t0:.1f} 秒')
                 return self._send(200, {'rows': [slim(r) for r in rows], 'more': list(more), 'errors': list(getattr(L, 'last_errors', {}) or {}), 'notice': getattr(L, 'notice', ''), 'secs': round(time.time() - t0, 1)})
+            if u.path == '/api/search_start':     # 分段搜尋：每一類查完就可以先拿走（/api/search_poll），最後結果與 /api/search 相同
+                q, ty, ex, d1, d2, lim = args_of(qs)
+                if not q and not (d1 or d2): return self._send(400, {'error': '請輸入關鍵字或日期區間'})
+                job = {'id': os.urandom(6).hex(), 'parts': [], 'done': False, 'final': None, 'err': '', 'lock': threading.Lock()}
+                S.job = job
+                def run(L=L, S=S):
+                    t0 = time.time()
+                    def on_part(t, rows, over, bad):
+                        with job['lock']: job['parts'].append({'t': t, 'ti': TYPES.index(t) if t in TYPES else 99, 'rows': [slim(r) for r in rows], 'over': over, 'bad': bad})
+                    try:
+                        rows, more = L.search(q, ty, ex, d1, d2, lim, on_part=on_part)
+                        S.lastsearch = ((q, ty, ex, d1, d2, lim), rows, time.time(), list(getattr(L, 'last_errors', {}) or {}))
+                        if SERVER: S.nsearch += 1; event(f'搜尋 {S.user}：{len(rows)} 筆，{time.time() - t0:.1f} 秒')
+                        job['final'] = {'n': len(rows), 'more': list(more), 'errors': list(getattr(L, 'last_errors', {}) or {}), 'notice': getattr(L, 'notice', ''), 'secs': round(time.time() - t0, 1)}
+                    except Exception as e: job['err'] = f'查詢失敗：{e}'
+                    job['done'] = True
+                threading.Thread(target=run, daemon=True).start()
+                return self._send(200, {'job': job['id']})
+            if u.path == '/api/search_poll':
+                job = getattr(S, 'job', None); jid = (qs.get('job') or [''])[0]; n = int((qs.get('n') or ['0'])[0] or 0)
+                if not job or job['id'] != jid: return self._send(200, {'gone': True})   # 已經開始新的搜尋
+                with job['lock']: parts = job['parts'][n:]; total = len(job['parts'])
+                return self._send(200, {'parts': parts, 'n': n + len(parts), 'done': job['done'] and total == n + len(parts), 'final': job['final'], 'error': job['err']})
             if u.path == '/api/detail':
                 t0 = time.time(); me, rels = L.detail((qs.get('id') or [''])[0], head=(qs.get('head') or [''])[0] == '1')
                 if not me: return self._send(200, {'me': None, 'rels': []})
@@ -426,16 +450,25 @@ function remember(){const t=$('#q').value.trim();if(!t)return;const a=[t].concat
 function fillRecent(){$('#qh').innerHTML=recent().map(x=>`<option value="${esc(x)}">`).join('')}fillRecent();
 let allRows=[],shownN=0;const PG=100;   // 捲到底自動載入更多：資料已在記憶體，分批畫出來
 function rowHtml(r){return `<tr class="r" data-id="${esc(r.id)}"><td class="t"><span class="tag t-${esc(r.ntype)}">${esc(r.ntype)}</span></td><td class="dt">${esc(r.dt)}</td><td>${esc(r.title)}</td></tr>`}
-function drawRows(){const t=$('#rows'),end=Math.min(allRows.length,shownN+PG);
+function drawRows(upTo){const t=$('#rows'),end=Math.min(allRows.length,upTo||shownN+PG);
  if(!shownN)t.innerHTML='';const s=document.getElementById('sentrow');if(s)s.remove();
  t.insertAdjacentHTML('beforeend',allRows.slice(shownN,end).map(rowHtml).join(''));shownN=end;
  if(shownN<allRows.length)t.insertAdjacentHTML('beforeend',`<tr id="sentrow"><td colspan="3" class="muted" style="text-align:center">往下捲載入更多（已顯示 ${shownN} / ${allRows.length}）</td></tr>`);
  else if(allRows.length>PG)t.insertAdjacentHTML('beforeend',`<tr><td colspan="3" class="muted" style="text-align:center">已顯示全部 ${allRows.length} 筆</td></tr>`)}
 $('#left').addEventListener('scroll',()=>{const l=$('#left');if(shownN<allRows.length&&l.scrollTop+l.clientHeight>=l.scrollHeight-300)drawRows()});
-async function search(){if(!ready)return;remember();const my=++seq;say('查詢 ERP 中…');
- try{const j=await api('/api/search?'+params());if(my!==seq)return;
-  allRows=j.rows;shownN=0;$('#left').scrollTop=0;drawRows();
-  let m=`找到 ${j.rows.length} 筆（${j.secs} 秒，即時 ERP）`;if(j.more.length)m+=`；${j.more.join('、')} 超過上限，只列最新（可加條件或調高上限／匯出）`;if(j.notice)m+='；⚠ '+j.notice;if(j.errors&&j.errors.length)m+=`；⚠ ${j.errors.join('、')} 沒有查完（逾時或失敗），結果不完整，不代表沒有資料。請再搜尋一次或縮小條件`;say(m,!!(j.errors&&j.errors.length))}
+// 分段搜尋：每一類查完就先顯示，其餘類別繼續查；全部到齊後的順序與筆數和一次查完完全相同（日期新到舊，同日依類別順序）
+const nap=ms=>new Promise(r=>setTimeout(r,ms));
+function mergeParts(parts){const rows=[].concat(...parts.slice().sort((a,b)=>a.ti-b.ti).map(p=>p.rows));
+ return rows.map((r,i)=>[r,i]).sort((a,b)=>a[0].dt<b[0].dt?1:a[0].dt>b[0].dt?-1:a[1]-b[1]).map(x=>x[0])}
+async function search(){if(!ready)return;remember();const my=++seq;say('查詢 ERP 中…');const t0=Date.now();
+ try{const st=await api('/api/search_start?'+params());const parts=[];let n=0,first=true;
+  for(;;){if(my!==seq)return;const j=await api(`/api/search_poll?job=${st.job}&n=${n}`);if(my!==seq||j.gone)return;
+   if(j.error)throw new Error(j.error);
+   if(j.parts.length){parts.push(...j.parts);n=j.n;const keep=first?0:shownN,top=$('#left').scrollTop;allRows=mergeParts(parts);shownN=0;drawRows(Math.max(PG,keep));if(first)$('#left').scrollTop=0;else $('#left').scrollTop=top;first=false;
+    if(!j.done)say(`已查到 ${allRows.length} 筆（${((Date.now()-t0)/1000).toFixed(1)} 秒），其他類別還在查…`)}
+   if(j.done){const f=j.final||{more:[],errors:[]};allRows=mergeParts(parts);const keep=shownN;shownN=0;drawRows(Math.max(PG,keep));
+    let m=`找到 ${allRows.length} 筆（${f.secs} 秒，即時 ERP）`;if(f.more.length)m+=`；${f.more.join('、')} 超過上限，只列最新（可加條件或調高上限／匯出）`;if(f.notice)m+='；⚠ '+f.notice;if(f.errors&&f.errors.length)m+=`；⚠ ${f.errors.join('、')} 沒有查完（逾時或失敗），結果不完整，不代表沒有資料。請再搜尋一次或縮小條件`;say(m,!!(f.errors&&f.errors.length));return}
+   await nap(first?80:120)}}
  catch(e){if(my===seq)say(e.message)}}
 // 單據內容：每次都問 ERP。看過的單據先立刻顯示上次內容（標「更新中」），ERP 回來後換成最新並標出變動；失敗時標明是幾點的舊資料。
 // 只存在這個分頁的記憶體，登出／換人登入就清掉。

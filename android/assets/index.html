@@ -211,11 +211,18 @@ async function search() {
   const my = ++seq, t0 = Date.now(), lim = parseInt($('lim').value, 10);
   say('查詢 ERP 中…');
   try {
-    const { rows, more, notice, errors } = await live.search(text, ty, ex, d1, d2, lim);
+    const parts = []; let first = true;
+    const mergeParts = () => { const all = [].concat(...parts.slice().sort((a, b) => a.ti - b.ti).map(p => p.rows)); return all.map((r, i) => [r, i]).sort((a, b) => a[0].dt < b[0].dt ? 1 : a[0].dt > b[0].dt ? -1 : a[1] - b[1]).map(x => x[0]); };   // 與一次查完的順序相同：日期新到舊，同日依類別順序
+    const { rows, more, notice, errors } = await live.search(text, ty, ex, d1, d2, lim, (t, prs) => {   // 每一類查完先顯示
+      if (my !== seq) return;
+      parts.push({ ti: ErpLive.ALL_TYPES.indexOf(t), rows: prs });
+      lastRows = mergeParts(); lastKey = ''; const keep = first ? 0 : shown; shown = Math.max(keep, Math.min(PAGE, lastRows.length)); listScroll = first ? 0 : window.scrollY; stack.length = 0; showList(); first = false;
+      say(`已查到 ${lastRows.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒），其他類別還在查…`);
+    });
     if (my !== seq) return;
     remember(text);
     lastRows = rows; lastErr = errors || []; lastKey = errors && errors.length ? '' : JSON.stringify([text, ty, ex, d1, d2, lim]);   // 有類別沒查完時不當成可重用的結果
-    shown = 0; listScroll = 0; stack.length = 0; showList();
+    shown = Math.min(Math.max(shown, PAGE), rows.length); listScroll = window.scrollY; stack.length = 0; showList();
     let msg = `找到 ${rows.length} 筆（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`;
     if (more.length) msg += `；${more.join('、')} 超過上限，只列最新`;
     if (notice) msg += `；⚠ ${notice}`;
