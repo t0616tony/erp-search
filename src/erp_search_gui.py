@@ -20,6 +20,9 @@ def norm_date(s):
     m = re.fullmatch(r'(\d{4})[/\-.]?(\d{1,2})[/\-.]?(\d{1,2})', s)
     return f"{m.group(1)}{int(m.group(2)):02d}{int(m.group(3)):02d}" if m else ''
 
+def _neg(dt):   # 日期字串由新到舊排序用的鍵（空日期排最後）
+    return tuple(-ord(c) for c in dt) + (1,) if dt else (2,)
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -197,6 +200,7 @@ class App:
                     self.root.after(6000, lambda: self.check_watches(True))
                     self.say('已連線 ERP（即時資料）。關鍵字可空白分隔多個（同時符合）；日期 20260101 或 2026/01/01')
                 elif kind == 'search' and v[0] == self.seq: self._show_search(*v[1:])
+                elif kind == 'search_part' and v[0] == self.seq: self._search_part(*v[1:])
                 elif kind == 'detail' and v[0] == self.seq: self._show_detail(*v[1:])
                 elif kind == 'detail_err' and v[0] == self.seq: self._detail_err(*v[1:])
                 elif kind == 'detail_head' and v[0] == self.seq and not self.dhead['done']: self._draw_detail(v[1], head=True)
@@ -217,15 +221,25 @@ class App:
         if q:
             h = [q] + [x for x in self.recent.load() if x != q]; self.recent.save(h); self.q.config(values=h[:12])
         key = (q, ty, ex, d1, d2, lim)
+        self.parts = []; my = self.seq + 1; t0 = time.time()
+        def on_part(t, rows, over, bad): self.jobs.put(('search_part', (my, t, rows, t0)))   # 每一類查完先顯示
         def job():
-            res = self.live.search(q, ty, ex, d1, d2, lim); self.last = (key, res[0]); return res
+            res = self.live.search(q, ty, ex, d1, d2, lim, on_part=on_part); self.last = (key, res[0]); return res
         self.bg('search', job)
-    def _show_search(self, res, secs):
-        rows, more = res
+    def _search_part(self, t, rows, t0):
+        self.parts.append((ALL_TYPES.index(t) if t in ALL_TYPES else 99, rows))
+        allr = [r for _, rs in sorted(self.parts, key=lambda p: p[0]) for r in rs]
+        allr = [x[0] for x in sorted(((r, i) for i, r in enumerate(allr)), key=lambda x: (_neg(x[0]['dt'] or ''), x[1]))]
+        self._fill(allr)
+        self.say(f'已查到 {len(allr)} 筆（{time.time() - t0:.1f} 秒），其他類別還在查…')
+    def _fill(self, rows):
         self.tree.delete(*self.tree.get_children()); self.rows.clear()
         for r in rows:
             it = self.tree.insert('', 'end', values=(r['ntype'], r['dt'] or '', r['title']), tags=('t' + r['ntype'],)); self.rows[it] = r
         if self.sort_col: self.sort_by(self.sort_col, toggle=False)
+    def _show_search(self, res, secs):
+        rows, more = res
+        self._fill(rows)
         msg = f'找到 {len(rows)} 筆（{secs:.1f} 秒，即時 ERP）'
         if more: msg += f"；{'、'.join(more)} 超過上限，只列最新（可加條件或調高上限／匯出）"
         err = getattr(self.live, 'last_errors', {}) or {}

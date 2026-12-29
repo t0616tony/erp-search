@@ -567,8 +567,12 @@ class Live:
         return self.attach_rmk(t, recs) if rmk else recs
 
     # ---------------- 搜尋
-    def search(self, text, ntype='全部', excl='', d1='', d2='', limit=300):
-        """回傳 (records, more_flag_by_type)。limit=0 不限。"""
+    FAST_FIRST = ['付款', '請款', '請購', '採購', '收驗', '物料請購', '物料採購', '採購變更', '庫存異動']   # 送出順序：最快的先、最慢的（請款）緊接著，其餘快的接續；連線只有 2 條，這樣先出畫面又不拖長總時間
+
+    def search(self, text, ntype='全部', excl='', d1='', d2='', limit=300, on_part=None):
+        """回傳 (records, more_flag_by_type)。limit=0 不限。
+        on_part(類別, 該類筆數已截到上限後的 rows, 該類是否超過上限, 該類是否失敗)：每一類查完就呼叫一次（可在不同執行緒），
+        讓畫面先顯示先查到的類別；最後的回傳值與不傳 on_part 時完全相同。"""
         words, ex = text.split(), excl.split()
         types = [x for x in ALL_TYPES if x != '採購入庫'] if ntype == '全部' else ['庫存異動' if ntype == '採購入庫' else ntype]
         self.load_rmk()
@@ -589,7 +593,27 @@ class Live:
             except Exception as e:            # 某一類查失敗不影響其他類（2026-12-14）
                 errors[t] = str(e)[:200]; return t, []
         out, more = [], {}
-        for t, rows in self.ex.map(one, types):
+        def fin(t, rows):
+            over = bool(lim and len(rows) > limit)
+            return rows[:limit] if over else rows, over
+        def part(t, rows):
+            rows, over = fin(t, rows)
+            if on_part:
+                if ntype in RCV_TYPES: rows = [r for r in rows if r['ntype'] == ntype]
+                try: on_part(('採購入庫' if ntype == '採購入庫' and t == '庫存異動' else t), rows, over, t in errors)
+                except Exception: pass
+            return t, rows
+        if on_part:
+            from concurrent.futures import as_completed
+            rank = {t: i for i, t in enumerate(self.FAST_FIRST)}
+            futs = [self.ex.submit(one, t) for t in sorted(types, key=lambda t: rank.get(t, -2 if t not in T else 3))]   # 主檔類（廠商、品項…）在本機，排最前面
+            res = {}
+            for f in as_completed(futs):
+                t, rows = f.result(); res[t] = rows; part(t, rows)
+            results = [(t, res[t]) for t in types]
+        else:
+            results = list(self.ex.map(one, types))
+        for t, rows in results:
             if lim and len(rows) > limit: more[t] = True; rows = rows[:limit]
             out += rows
         if ntype in RCV_TYPES:   # 採購入庫／庫存異動兩個選項共用同一個查詢，依標示分開

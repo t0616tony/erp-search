@@ -337,7 +337,8 @@ class Live {
   }
 
   // ---------------- 搜尋：回傳 {rows, more}；limit=0 不限
-  async search(text, ntype = '全部', excl = '', d1 = '', d2 = '', limit = 300) {
+  // onPart(類別, 該類截到上限後的 rows, 是否超過上限, 是否失敗)：每一類查完就呼叫，畫面先顯示；最後回傳值與不傳 onPart 時相同。
+  async search(text, ntype = '全部', excl = '', d1 = '', d2 = '', limit = 300, onPart = null) {
     const words = text.split(/\s+/).filter(Boolean), ex = excl.split(/\s+/).filter(Boolean);
     const types = ntype === '全部' ? ALL_TYPES.filter(x => x !== '採購入庫') : [ntype === '採購入庫' ? '庫存異動' : ntype];
     this._rmk = new Map();
@@ -358,7 +359,18 @@ class Live {
         return this.masterSearch(t, words, ex);
       } catch (e) { errors.push(t); return []; }   // 某一類查失敗不影響其他類，但要讓使用者知道這類沒查完
     };
-    const res = await Promise.all(types.map(one));
+    const FAST = ['付款', '請購', '採購', '物料請購', '物料採購', '採購變更', '庫存異動', '收驗', '請款'];   // 平常較快的類別先送出去查
+    const rankOf = t => { const i = FAST.indexOf(t); return i >= 0 ? i : (T[t] ? 3 : -2); };
+    const resMap = new Map();
+    await Promise.all(types.slice().sort((a, b) => rankOf(a) - rankOf(b)).map(async t => {
+      const rows = await one(t); resMap.set(t, rows);
+      if (onPart) {
+        const over = !!(lim && rows.length > limit); let part = over ? rows.slice(0, limit) : rows;
+        if (isRcv(ntype)) part = part.filter(r => r.ntype === ntype);
+        try { onPart(ntype === '採購入庫' && t === '庫存異動' ? '採購入庫' : t, part, over, errors.includes(t)); } catch (e) {}
+      }
+    }));
+    const res = types.map(t => resMap.get(t));
     let out = []; const more = [];
     types.forEach((t, i) => { let rows = res[i]; if (lim && rows.length > limit) { more.push(t); rows = rows.slice(0, limit); } out = out.concat(rows); });
     if (ntype === '採購入庫' || ntype === '庫存異動') {   // 兩個選項共用同一個查詢，依標示分開
