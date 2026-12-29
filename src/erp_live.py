@@ -754,8 +754,9 @@ class Live:
                         meta={'名稱': nm, '代號': code}, raw={})
 
     # ---------------- 單據內容＋關聯
-    def detail(self, nid):
-        """回傳 (record, [(箭頭, 關係, record)])；查無回傳 (None, [])。"""
+    def detail(self, nid, head=False):
+        """回傳 (record, [(箭頭, 關係, record)])；查無回傳 (None, [])。
+        每次都問 ERP（不留快取）。head=True 只查單據本身、不查關聯（先顯示主體用，關聯另外查）。"""
         p = nid.split('|'); kind = p[0]; rels = []; seen = set()
         def add(arrow, rel, recs):
             for x in recs:
@@ -776,6 +777,7 @@ class Live:
         # ---- 主檔節點：列出相關單據（各類最新 30 筆）
         if kind in ('PARTY', 'ITEM', 'WH', 'EMP', 'DEPT'):
             code = p[1]; me = self.node(kind, code); seen.add(me['id']); v = lit(code)
+            if head: return me, []
             cols = {
                 'PARTY': [('物料請購', 'D.PORLSV'), ('採購', 'D.PRPOVD'), ('物料採購', 'D.POPOVD'), ('採購變更', 'L.POPOVD'), ('收驗', 'H.PRVEND'),
                           ('請款', f"H.APOBNO={v} OR H.APPOVD"), ('付款', 'H.APOBCD'), ('資產取得', 'D.FASUPL'), ('資產卡', 'D.FASUPL')],
@@ -809,6 +811,7 @@ class Live:
             c = [f"{cno[0]}={lit(cp)}", f"{cno[1]}={lit(no)}"] + ([f"{cno[2]}={num(sq)}"] if cno[2] else [])
             recs = self.fetch(t, c, 1)
         if not recs: return None, []
+        if head: return recs[0], []
         me = recs[0]; seen.add(me['id']); r = me['raw']; cp = r.get('CP', ''); no = r['NO']; sq = r['SQ']; L = lit(cp)
         jobs = []
         def po_job(arrow, rel, po, posq):

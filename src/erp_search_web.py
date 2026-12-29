@@ -166,7 +166,7 @@ class H(BaseHTTPRequestHandler):
                 if SERVER: S.nsearch += 1; event(f'搜尋 {S.user}：{len(rows)} 筆，{time.time() - t0:.1f} 秒')
                 return self._send(200, {'rows': [slim(r) for r in rows], 'more': list(more), 'errors': list(getattr(L, 'last_errors', {}) or {}), 'notice': getattr(L, 'notice', ''), 'secs': round(time.time() - t0, 1)})
             if u.path == '/api/detail':
-                t0 = time.time(); me, rels = L.detail((qs.get('id') or [''])[0])
+                t0 = time.time(); me, rels = L.detail((qs.get('id') or [''])[0], head=(qs.get('head') or [''])[0] == '1')
                 if not me: return self._send(200, {'me': None, 'rels': []})
                 return self._send(200, {'me': {**slim(me), 'meta': {k: v for k, v in me['meta'].items() if v}},
                                         'rels': [{'arrow': a, 'rel': rel, **slim(x)} for a, rel, x in rels],
@@ -320,6 +320,7 @@ td.t{white-space:nowrap;text-align:center;color:#555}td.dt{white-space:nowrap;co
 #me h2{font-size:16px;margin:0 0 8px}dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 10px;margin:0 0 14px;background:#faf9f6;padding:10px;border:1px solid #e5e2d8;border-radius:6px}
 dt{color:#666}dd{margin:0;word-break:break-all}
 #rels a{display:block;padding:5px 8px;border-bottom:1px solid #e8e8e8;color:#1a4fa8;text-decoration:none}#rels a:hover{background:#eef4ff}
+.bn{background:#e8eef7;border-radius:6px;padding:6px 10px;margin:0 0 8px;font-size:13px}.bn.bw{background:#fbe0d6;color:#9a3412;font-weight:600}.chg{background:#fff3c4;color:#7a5a00;border-radius:8px;padding:0 6px;font-size:12px;font-weight:600}
 .muted{color:#888}#back{margin-bottom:8px}
 #login{display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);align-items:center;justify-content:center}
 #login form{background:#fff;padding:20px 24px;border-radius:8px;width:360px;display:flex;flex-direction:column;gap:10px}
@@ -402,7 +403,7 @@ if(SERVER){$('#quit').hidden=true;$('#cred').hidden=true;$('#lcancel').hidden=tr
  $('#lhint').textContent='請用自己登入 ERP 的帳號密碼。只能查你 ERP 帳號權限內的資料；密碼不會存檔；關掉網頁 30 分鐘後自動登出。連續輸錯可能讓 ERP 帳號被鎖，請小心輸入。'}
 else $('#lhint').textContent='輸入自己登入 ERP 的帳密。會用 Windows 加密只存在這台電腦的你的帳號下。';
 function params(){return new URLSearchParams({q:$('#q').value,type:$('#type').value,ex:$('#ex').value,d1:$('#d1').value,d2:$('#d2').value,limit:$('#lim').value})}
-async function api(u){const r=await fetch(u);const j=await r.json();if(r.status===401){ready=false;setReady(false);poll();throw new Error('請重新登入（可能閒置太久自動登出，或被主機管理者登出）')}if(!r.ok)throw new Error(j.error||r.status);return j}
+async function api(u){const r=await fetch(u);const j=await r.json();if(r.status===401){dstash.clear();ready=false;setReady(false);poll();throw new Error('請重新登入（可能閒置太久自動登出，或被主機管理者登出）')}if(!r.ok)throw new Error(j.error||r.status);return j}
 function setReady(v){ready=v;$('#go').disabled=$('#xls').disabled=$('#pend').disabled=$('#dupb').disabled=$('#wlb').disabled=!v;if(v)setTimeout(()=>checkWatches(true),6000);$('#out').hidden=!(SERVER&&v)}
 function showLogin(err,user){$('#lerr').textContent=err||'';if(user&&!$('#lu').value)$('#lu').value=user;$('#login').style.display='flex';($('#lu').value?$('#lp'):$('#lu')).focus()}
 async function poll(){let j;try{const r=await fetch('/api/status');j=await r.json()}catch(e){say(SERVER?'連不到查詢主機，請稍後再試或通知管理人':'查詢服務沒有回應（可能已結束，請重新開啟「ERP搜尋網頁版」）');return}
@@ -416,10 +417,10 @@ async function poll(){let j;try{const r=await fetch('/api/status');j=await r.jso
 $('#login form').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value.trim(),p=$('#lp').value;if(!u||!p){$('#lerr').textContent='請輸入帳號和密碼';return}
  try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:u,pw:p})});const j=await r.json();if(!r.ok)throw new Error(j.error)}
  catch(err){$('#lerr').textContent=err.message;return}
- $('#lp').value='';$('#login').style.display='none';say('登入 ERP 中…（約需 5～10 秒）');setTimeout(poll,800)};
+ dstash.clear();$('#lp').value='';$('#login').style.display='none';say('登入 ERP 中…（約需 5～10 秒）');setTimeout(poll,800)};
 $('#lcancel').onclick=()=>$('#login').style.display='none';
 $('#cred').onclick=()=>showLogin('');
-$('#out').onclick=async()=>{await fetch('/api/logout',{method:'POST'}).catch(()=>{});setReady(false);$('#rows').innerHTML='';allRows=[];shownN=0;$('#me').className='muted';$('#me').textContent='點左邊一筆看單據內容與關聯';$('#rels').innerHTML='';$('#who').textContent='';say('已登出');showLogin('')};
+$('#out').onclick=async()=>{dstash.clear();await fetch('/api/logout',{method:'POST'}).catch(()=>{});setReady(false);$('#rows').innerHTML='';allRows=[];shownN=0;$('#me').className='muted';$('#me').textContent='點左邊一筆看單據內容與關聯';$('#rels').innerHTML='';$('#who').textContent='';say('已登出');showLogin('')};
 const RK='erp_recent';function recent(){try{return JSON.parse(localStorage.getItem(RK)||'[]')}catch(e){return[]}}
 function remember(){const t=$('#q').value.trim();if(!t)return;const a=[t].concat(recent().filter(x=>x!==t)).slice(0,12);try{localStorage.setItem(RK,JSON.stringify(a))}catch(e){}fillRecent()}
 function fillRecent(){$('#qh').innerHTML=recent().map(x=>`<option value="${esc(x)}">`).join('')}fillRecent();
@@ -436,16 +437,29 @@ async function search(){if(!ready)return;remember();const my=++seq;say('查詢 E
   allRows=j.rows;shownN=0;$('#left').scrollTop=0;drawRows();
   let m=`找到 ${j.rows.length} 筆（${j.secs} 秒，即時 ERP）`;if(j.more.length)m+=`；${j.more.join('、')} 超過上限，只列最新（可加條件或調高上限／匯出）`;if(j.notice)m+='；⚠ '+j.notice;if(j.errors&&j.errors.length)m+=`；⚠ ${j.errors.join('、')} 沒有查完（逾時或失敗），結果不完整，不代表沒有資料。請再搜尋一次或縮小條件`;say(m,!!(j.errors&&j.errors.length))}
  catch(e){if(my===seq)say(e.message)}}
+// 單據內容：每次都問 ERP。看過的單據先立刻顯示上次內容（標「更新中」），ERP 回來後換成最新並標出變動；失敗時標明是幾點的舊資料。
+// 只存在這個分頁的記憶體，登出／換人登入就清掉。
+const dstash=new Map();
+const hhmm=t=>new Date(t).toTimeString().slice(0,8);
+function drawDetail(j,o){   // o: {bn:提示文字, warn:是否警示, prev:上次的內容（用來標變動）, head:只有主體、關聯還在查}
+ const itm=j.me.meta['料號']||'',pm=o.prev?o.prev.me.meta:null,pids=o.prev?new Set(o.prev.rels.map(x=>x.id)):null;
+ const mark=(k,v)=>pm&&pm[k]!==undefined&&pm[k]!==v?` <span class="chg">已變更（原：${esc(pm[k])||'空白'}）</span>`:(pm&&pm[k]===undefined&&v?' <span class="chg">新增</span>':'');
+ $('#me').dataset.id=j.me.id;$('#me').classList.remove('muted');cur=j;
+ $('#me').innerHTML=(o.bn?`<div class="bn${o.warn?' bw':''}">${o.bn}</div>`:'')+`<h2>${esc(j.me.title)} <span class="muted">[${esc(j.me.dt)}]</span></h2><div class="acts"><button id="cp">複製關聯</button><button id="cps">複製短版</button><button id="wt" data-id="${esc(j.me.id)}">${isWatched(j.me.id)?'取消追蹤':'加入追蹤'}</button>${itm?`<button id="ph" data-item="${esc(itm)}">歷史單價</button>`:''}</div>${o.head?'':tlHtml([j.me].concat(j.rels))}<dl>`+Object.entries(j.me.meta).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}${mark(k,v)}</dd>`).join('')+'</dl><b>關聯（點一下可跳）</b>'+(o.head?' <span class="muted">查詢中…</span>':'');
+ $('#rels').innerHTML=o.head?'':j.rels.map(x=>`<a href="#" data-id="${esc(x.id)}">${esc(x.arrow)} ${esc(x.rel)}：${esc(x.title)}${x.dt?` <span class="muted">[${esc(x.dt)}]</span>`:''}${pids&&!pids.has(x.id)?' <span class="chg">新</span>':''}</a>`).join('')}
 async function show(id,push=true){if(!id)return;const my=++seq;
  if(push&&$('#me').dataset.id)hist.push($('#me').dataset.id);$('#back').hidden=!hist.length;
- $('#me').innerHTML='查詢 ERP 中…';$('#rels').innerHTML='';
- try{const j=await api('/api/detail?id='+encodeURIComponent(id));if(my!==seq)return;
-  if(!j.me){$('#me').textContent='查無此單據（可能已作廢）';return}
-  $('#me').dataset.id=id;$('#me').classList.remove('muted');
-  cur=j;const itm=j.me.meta['料號']||'';
-  $('#me').innerHTML=`<h2>${esc(j.me.title)} <span class="muted">[${esc(j.me.dt)}]</span></h2><div class="acts"><button id="cp">複製關聯</button><button id="cps">複製短版</button><button id="wt" data-id="${esc(j.me.id)}">${isWatched(j.me.id)?'取消追蹤':'加入追蹤'}</button>${itm?`<button id="ph" data-item="${esc(itm)}">歷史單價</button>`:''}</div>${tlHtml([j.me].concat(j.rels))}<dl>`+Object.entries(j.me.meta).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')+'</dl><b>關聯（點一下可跳）</b>';
-  $('#rels').innerHTML=j.rels.map(x=>`<a href="#" data-id="${esc(x.id)}">${esc(x.arrow)} ${esc(x.rel)}：${esc(x.title)}${x.dt?` <span class="muted">[${esc(x.dt)}]</span>`:''}</a>`).join('');
-  say(`單據內容與關聯 ${j.rels.length} 筆（${j.secs} 秒，即時 ERP）`)}catch(e){$('#me').textContent=e.message}}
+ const old=dstash.get(id);$('#rels').innerHTML='';
+ if(old)drawDetail(old.j,{bn:`更新中…（先顯示 ${hhmm(old.t)} 的內容）`});else{$('#me').innerHTML='查詢 ERP 中…';delete $('#me').dataset.id}
+ let done=false;
+ if(!old)api('/api/detail?head=1&id='+encodeURIComponent(id)).then(h=>{if(!done&&my===seq&&h.me)drawDetail(h,{head:true})}).catch(()=>{});
+ try{const j=await api('/api/detail?id='+encodeURIComponent(id));done=true;if(my!==seq)return;
+  if(!j.me){dstash.delete(id);$('#me').textContent='查無此單據（可能已作廢）';return}
+  drawDetail(j,{prev:old&&old.j});dstash.set(id,{t:Date.now(),j});if(dstash.size>60)dstash.delete(dstash.keys().next().value);
+  say(`單據內容與關聯 ${j.rels.length} 筆（${j.secs} 秒，即時 ERP）`)}
+ catch(e){done=true;if(my!==seq)return;
+  if(old){drawDetail(old.j,{bn:`⚠ 更新失敗（${esc(e.message)}）。目前顯示的是 ${hhmm(old.t)} 的舊資料，不是最新`,warn:true});say('單據更新失敗，顯示的是舊資料',true)}
+  else $('#me').textContent=e.message}}
 $('#rows').onclick=e=>{const tr=e.target.closest('tr.r');if(!tr)return;document.querySelectorAll('tr.sel').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel');hist=[];show(tr.dataset.id,false)};
 $('#rels').onclick=e=>{const a=e.target.closest('a');if(a){e.preventDefault();if(a.dataset.id)show(a.dataset.id)}};
 const WK='erp_watch';function watches(){try{return JSON.parse(localStorage.getItem(WK)||'[]')}catch(e){return[]}}
