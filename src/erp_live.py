@@ -754,8 +754,27 @@ class Live:
                         meta={'名稱': nm, '代號': code}, raw={})
 
     # ---------------- 單據內容＋關聯
-    def detail(self, nid):
-        """回傳 (record, [(箭頭, 關係, record)])；查無回傳 (None, [])。"""
+    DETAIL_TTL, DETAIL_MAX = 120, 60
+
+    def detail(self, nid, fresh=False):
+        """回傳 (record, [(箭頭, 關係, record)])；查無回傳 (None, [])。
+        2026-12-29：剛看過的單據 2 分鐘內再開（返回、跳回上一張、追蹤名單）直接用記憶體裡的結果，不再問 ERP；
+        追蹤名單檢查要看最新，傳 fresh=True 略過快取；查詢失敗（例外）不會進快取，查無（None）也不快取。"""
+        import time
+        c = self.__dict__.setdefault('_dcache', {}); lk = self.__dict__.setdefault('_dlock', threading.Lock())
+        now = time.time()
+        with lk:
+            hit = c.get(nid)
+            if hit and not fresh and now - hit[0] < self.DETAIL_TTL:
+                c[nid] = c.pop(nid); return hit[1], hit[2]
+        me, rels = self._detail_raw(nid)
+        if me:
+            with lk:
+                c[nid] = (now, me, rels)
+                while len(c) > self.DETAIL_MAX: c.pop(next(iter(c)))
+        return me, rels
+
+    def _detail_raw(self, nid):
         p = nid.split('|'); kind = p[0]; rels = []; seen = set()
         def add(arrow, rel, recs):
             for x in recs:

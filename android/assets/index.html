@@ -335,7 +335,7 @@ async function checkWatches(silent) {
   let n = 0, fail = 0; const s0 = seq;
   for (const w of a.slice(0, 20)) {
     try {
-      const { me, rels } = await live.detail(w.id); if (!me) continue;
+      const { me, rels } = await live.detail(w.id, true); if (!me) continue;
       const cur = rels.map(([, , x]) => x.id);
       w.newRels = rels.filter(([, , x]) => !w.seen.includes(x.id)).map(([arrow, rel, x]) => ({ arrow, rel, id: x.id, title: x.title }));
       w.rels = cur; w.title = me.title; n += w.newRels.length ? 1 : 0;

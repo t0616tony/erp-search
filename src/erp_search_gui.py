@@ -332,7 +332,7 @@ class App:
             n = fail = 0
             for w in a[:20]:
                 try:
-                    me, rels = self.live.detail(w['id'])
+                    me, rels = self.live.detail(w['id'], fresh=True)
                     if not me: continue
                     w['newRels'] = [{'arrow': ar, 'rel': rl, 'id': x['id'], 'title': x['title']} for ar, rl, x in rels if x['id'] not in w['seen']]
                     w['rels'] = [x['id'] for _, _, x in rels]; w['title'] = me['title']; n += 1 if w['newRels'] else 0
@@ -354,7 +354,7 @@ class App:
             n = 0
             for w in a[:20]:
                 try:
-                    me, rels = self.live.detail(w['id'])
+                    me, rels = self.live.detail(w['id'], fresh=True)
                     if not me: continue
                     w['newRels'] = [{'arrow': ar, 'rel': rl, 'id': x['id'], 'title': x['title']} for ar, rl, x in rels if x['id'] not in w['seen']]
                     w['rels'] = [x['id'] for _, _, x in rels]; w['title'] = me['title']; n += 1 if w['newRels'] else 0

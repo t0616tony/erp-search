@@ -488,7 +488,15 @@ class Live {
   }
 
   // ---------------- 單據內容＋關聯：回傳 {me, rels:[[箭頭, 關係, record]]}；查無 me=null
-  async detail(nid) {
+  // 2026-12-29：剛看過的單據 2 分鐘內再開（返回、跳回上一張、追蹤名單）直接用記憶體裡的結果，不再問 ERP；失敗或查無不快取。與 Python 版 detail 相同。
+  async detail(nid, fresh = false) {
+    const c = this._dc || (this._dc = new Map()), now = Date.now(), hit = c.get(nid);
+    if (hit && !fresh && now - hit.t < 120000) { c.delete(nid); c.set(nid, hit); return { me: hit.me, rels: hit.rels }; }
+    const r = await this._detailRaw(nid);
+    if (r.me) { c.set(nid, { t: now, me: r.me, rels: r.rels }); while (c.size > 60) c.delete(c.keys().next().value); }
+    return r;
+  }
+  async _detailRaw(nid) {
     const p = nid.split('|'), kind = p[0], rels = [], seen = new Set();
     const add = (arrow, rel, recs) => { for (const x of recs) if (x && !seen.has(x.id)) { seen.add(x.id); rels.push([arrow, rel, x]); } };
     const runJobs = async jobs => {   // jobs: [箭頭, 關係, 類別, 條件 list 或 回傳 list/null 的 async 函式, 上限]，平行查

@@ -166,7 +166,7 @@ class H(BaseHTTPRequestHandler):
                 if SERVER: S.nsearch += 1; event(f'搜尋 {S.user}：{len(rows)} 筆，{time.time() - t0:.1f} 秒')
                 return self._send(200, {'rows': [slim(r) for r in rows], 'more': list(more), 'errors': list(getattr(L, 'last_errors', {}) or {}), 'notice': getattr(L, 'notice', ''), 'secs': round(time.time() - t0, 1)})
             if u.path == '/api/detail':
-                t0 = time.time(); me, rels = L.detail((qs.get('id') or [''])[0])
+                t0 = time.time(); me, rels = L.detail((qs.get('id') or [''])[0], fresh=(qs.get('fresh') or [''])[0] == '1')
                 if not me: return self._send(200, {'me': None, 'rels': []})
                 return self._send(200, {'me': {**slim(me), 'meta': {k: v for k, v in me['meta'].items() if v}},
                                         'rels': [{'arrow': a, 'rel': rel, **slim(x)} for a, rel, x in rels],
@@ -373,6 +373,7 @@ td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
 const $=s=>document.querySelector(s), TYPES=__TYPES__, SERVER=__SERVER__;
 TYPES.forEach(t=>$('#type').add(new Option(t,t)));
 const say=(s,w)=>{const e=$('#status');e.textContent=s;e.style.color=w?'#d33':'';e.style.fontWeight=w?'600':''}, esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let selRow=null;const dcache=new Map();   // 剛看過的單據 2 分鐘內再開，直接用瀏覽器裡的結果（不必再問主機）
 let seq=0, hist=[], ready=false, cur=null;
 // ---- v1.12 共用小工具（網頁版與手機版相同）：進度時間軸、分享短版、卡了幾天、單價走勢
 const STG=[['請購',['請購','物料請購']],['採購',['採購','物料採購','採購變更']],['驗收',['收驗','採購入庫','庫存異動']],['請款',['請款']],['付款',['付款']],['資產',['資產取得','資產卡']]];
@@ -439,14 +440,14 @@ async function search(){if(!ready)return;remember();const my=++seq;say('查詢 E
 async function show(id,push=true){if(!id)return;const my=++seq;
  if(push&&$('#me').dataset.id)hist.push($('#me').dataset.id);$('#back').hidden=!hist.length;
  $('#me').innerHTML='查詢 ERP 中…';$('#rels').innerHTML='';
- try{const j=await api('/api/detail?id='+encodeURIComponent(id));if(my!==seq)return;
+ try{let j;const hit=dcache.get(id);if(hit&&Date.now()-hit.t<12e4){dcache.delete(id);dcache.set(id,hit);j=hit.j}else{j=await api('/api/detail?id='+encodeURIComponent(id));if(j.me){dcache.set(id,{t:Date.now(),j});if(dcache.size>60)dcache.delete(dcache.keys().next().value)}}if(my!==seq)return;
   if(!j.me){$('#me').textContent='查無此單據（可能已作廢）';return}
   $('#me').dataset.id=id;$('#me').classList.remove('muted');
   cur=j;const itm=j.me.meta['料號']||'';
   $('#me').innerHTML=`<h2>${esc(j.me.title)} <span class="muted">[${esc(j.me.dt)}]</span></h2><div class="acts"><button id="cp">複製關聯</button><button id="cps">複製短版</button><button id="wt" data-id="${esc(j.me.id)}">${isWatched(j.me.id)?'取消追蹤':'加入追蹤'}</button>${itm?`<button id="ph" data-item="${esc(itm)}">歷史單價</button>`:''}</div>${tlHtml([j.me].concat(j.rels))}<dl>`+Object.entries(j.me.meta).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')+'</dl><b>關聯（點一下可跳）</b>';
   $('#rels').innerHTML=j.rels.map(x=>`<a href="#" data-id="${esc(x.id)}">${esc(x.arrow)} ${esc(x.rel)}：${esc(x.title)}${x.dt?` <span class="muted">[${esc(x.dt)}]</span>`:''}</a>`).join('');
   say(`單據內容與關聯 ${j.rels.length} 筆（${j.secs} 秒，即時 ERP）`)}catch(e){$('#me').textContent=e.message}}
-$('#rows').onclick=e=>{const tr=e.target.closest('tr.r');if(!tr)return;document.querySelectorAll('tr.sel').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel');hist=[];show(tr.dataset.id,false)};
+$('#rows').onclick=e=>{const tr=e.target.closest('tr.r');if(!tr)return;if(selRow)selRow.classList.remove('sel');selRow=tr;tr.classList.add('sel');hist=[];show(tr.dataset.id,false)};
 $('#rels').onclick=e=>{const a=e.target.closest('a');if(a){e.preventDefault();if(a.dataset.id)show(a.dataset.id)}};
 const WK='erp_watch';function watches(){try{return JSON.parse(localStorage.getItem(WK)||'[]')}catch(e){return[]}}
 function saveWatches(a){try{localStorage.setItem(WK,JSON.stringify(a.slice(0,30)))}catch(e){}}
@@ -455,7 +456,7 @@ function toggleWatch(j){const a=watches(),id=j.me.id;if(a.some(w=>w.id===id)){sa
  const rels=j.rels.map(x=>x.id);saveWatches([{id,title:j.me.title,rels,seen:rels.slice(),added:Date.now()}].concat(a))}
 let watchNew=0;
 async function checkWatches(silent){const a=watches();if(!a.length)return 0;let n=0,fail=0;const s0=seq;
- for(const w of a.slice(0,20)){try{const j=await api('/api/detail?id='+encodeURIComponent(w.id));if(!j.me)continue;
+ for(const w of a.slice(0,20)){try{const j=await api('/api/detail?fresh=1&id='+encodeURIComponent(w.id));if(!j.me)continue;
   w.newRels=j.rels.filter(x=>!w.seen.includes(x.id)).map(x=>({arrow:x.arrow,rel:x.rel,id:x.id,title:x.title}));w.rels=j.rels.map(x=>x.id);w.title=j.me.title;if(w.newRels.length)n++}catch(e){fail++}}
  saveWatches(a);watchNew=n;$('#wlb').textContent=n?`追蹤名單（${n} 筆有新連線）`:'追蹤名單';if(n&&silent&&seq===s0)say(`🔔 追蹤名單有 ${n} 筆單據有新連線，按「追蹤名單」看`);if(fail&&!silent)say(`⚠ 追蹤名單有 ${fail} 筆這次沒查成功，沒有新連線的結論不完整，請稍後再按一次`,true);return n}
 $('#wlb').onclick=async()=>{if(!ready)return;say('檢查追蹤名單中…');await checkWatches(false);const a=watches();
