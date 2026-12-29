@@ -88,15 +88,15 @@ const T0 = {
     like: ['D.POPRNO', 'D.POITNM', 'D.PORLIT', 'D.POISPC', 'D.PORLPO'],
     codes: [['emp', 'D.PORHRQ'], ['dept', 'H.PORDPT'], ['item', 'D.PORLIT'], ['wh', 'D.PORLWH'], ['party', 'D.PORLSV']] },
  '採購': { key: 'PO', dt: 'D.PRPODT',
-    sel: 'D.PRCPCD CP,D.PRPONO NO,D.PRPOSQ SQ,D.PRPODT DT,D.PRPRNO PR,D.PRPRSQ PRSQ,D.PRITMN ITM,D.PRITMD DSC,D.PRITMS SPC,D.PRPOVD VD,D.PRPOPU QTY,D.PRPOUM UM,D.PRPDSO AMT,D.PRPDIU RCV,D.PRPLST ST,D.PRRQDP RQ,H.PRPHDP PH',
+    sel: 'D.PRCPCD CP,D.PRPONO NO,D.PRPOSQ SQ,D.PRPODT DT,D.PRPRNO PR,D.PRPRSQ PRSQ,D.PRITMN ITM,D.PRITMD DSC,D.PRITMS SPC,D.PRPOVD VD,D.PRPOPU QTY,D.PRPOUM UM,D.PRPDSO AMT,D.PRPDIU RCV,D.PRPLST ST,D.PRRQDP RQ,H.PRPHDP PH,H.PRCRUR CR,H.PRBUYR BY,D.UTLUSR LU',
     frm: 'PRDDTA.PRPODP D LEFT JOIN PRDDTA.PRPOHP H ON H.PRCPCD=D.PRCPCD AND H.PRPONO=D.PRPONO WHERE ' + notvoid('D', 'PRVVCD'),
     like: ['D.PRPONO', 'D.PRITMD', 'D.PRITMN', 'D.PRITMS', 'D.PRPRNO'],
-    codes: [['party', 'D.PRPOVD'], ['dept', 'D.PRRQDP'], ['dept', 'H.PRPHDP'], ['item', 'D.PRITMN']] },
+    codes: [['party', 'D.PRPOVD'], ['dept', 'D.PRRQDP'], ['dept', 'H.PRPHDP'], ['item', 'D.PRITMN'], ['emp', 'H.PRCRUR'], ['emp', 'H.PRBUYR'], ['emp', 'D.UTLUSR']] },
  '物料採購': { key: 'MPO', dt: 'D.POPODT',
-    sel: 'D.POCPCD CP,D.POPONO NO,D.POPSEQ SQ,D.POPODT DT,D.POITEM ITM,D.POITNM DSC,D.POISPC SPC,D.POPOVD VD,D.POPOWH WH,D.POPDPT DP,D.POBUYR BY,D.POPOOQ QTY,D.POPOUM UM,D.PORHAM AMT,D.PODSTQ INQ,D.PORLNO PR,D.PORLSQ PRSQ,D.POPLST ST',
-    frm: 'PRDDTA.POPOLP D WHERE ' + notvoid('D', 'POVVCD'),
+    sel: 'D.POCPCD CP,D.POPONO NO,D.POPSEQ SQ,D.POPODT DT,D.POITEM ITM,D.POITNM DSC,D.POISPC SPC,D.POPOVD VD,D.POPOWH WH,D.POPDPT DP,D.POBUYR BY,D.POPOOQ QTY,D.POPOUM UM,D.PORHAM AMT,D.PODSTQ INQ,D.PORLNO PR,D.PORLSQ PRSQ,D.POPLST ST,H.POCRUR CR,D.UTLUSR LU',
+    frm: 'PRDDTA.POPOLP D LEFT JOIN PRDDTA.POPOHP H ON H.POCPCD=D.POCPCD AND H.POPONO=D.POPONO WHERE ' + notvoid('D', 'POVVCD'),
     like: ['D.POPONO', 'D.POITNM', 'D.POITEM', 'D.POISPC', 'D.PORLNO'],
-    codes: [['party', 'D.POPOVD'], ['emp', 'D.POBUYR'], ['dept', 'D.POPDPT'], ['item', 'D.POITEM'], ['wh', 'D.POPOWH']] },
+    codes: [['party', 'D.POPOVD'], ['emp', 'D.POBUYR'], ['dept', 'D.POPDPT'], ['item', 'D.POITEM'], ['wh', 'D.POPOWH'], ['emp', 'H.POCRUR'], ['emp', 'D.UTLUSR']] },
  '採購變更': { key: 'MPH', dt: 'H.POMDDT',
     sel: 'L.POCPCD CP,L.POPONO NO,L.POPSEQ SQ,L.POVERS VR,H.POMDDT DT,L.POPODT PODT,L.POMDCD MD,L.POITEM ITM,L.POITNM DSC,L.POISPC SPC,L.POPOVD VD,' +
          'L.POPOWH WH,L.POPDPT DP,L.POBUYR BY,L.POPOOQ QTY,L.POPOUM UM,L.POPOUP UP,L.PORHAM AMT,L.PORLNO PR,L.PORLSQ PRSQ,L.POPLST ST,L.POMDRS R1,H.POMDRS R2',
@@ -117,11 +117,11 @@ const T0 = {
     exists: [['H.APPMNO', 'SELECT DISTINCT C.APPMNO K FROM PRDDTA.APPACP C WHERE C.APCFNO LIKE {v}']],
     codes: [['party', 'H.APOBNO'], ['party', 'H.APPOVD'], ['emp', 'H.APPMRU'], ['dept', 'H.APMDPT']] },
  '付款': { key: 'PAY', dt: 'H.APPYDT',
-    sel: "H.APCPCD CP,H.APPYNO NO,'' SQ,H.APPYDT DT,H.APOBCD OB,H.APCRCD CUR,H.APPTAM AMT,H.APPYTY TY,H.APDEPT DP,H.APVONO VO",
+    sel: "H.APCPCD CP,H.APPYNO NO,'' SQ,H.APPYDT DT,H.APOBCD OB,H.APCRCD CUR,H.APPTAM AMT,H.APPYTY TY,H.APDEPT DP,H.APVONO VO,H.UTLUSR LU",
     frm: 'PRDDTA.APPYMP H WHERE 1=1',
     like: [], pref: ['H.APPYNO', 'H.APVONO'],
     exists: [['H.APPYNO', 'SELECT DISTINCT P.APPYNO K FROM PRDDTA.APPYDP P WHERE P.APNTNO LIKE {v}']],
-    codes: [['party', 'H.APOBCD'], ['dept', 'H.APDEPT']] },
+    codes: [['party', 'H.APOBCD'], ['dept', 'H.APDEPT'], ['emp', 'H.UTLUSR']] },
  // 固定資產（2026-12-24，同 erp_live.py）：取得單 FAGETP → 資產卡 FAASMP；兩者都記請款單號 FAPLNO，經由請款往前連
  '資產取得': { key: 'FAG', dt: 'D.FAPUDT',
     sel: "D.FACPCD CP,D.FAGTNO NO,'' SQ,D.FAPUDT DT,D.FAASCN DSC,D.FASSPC SPC,D.FAPUQT QTY,D.FAPUCS AMT,D.FASUPL VD,D.FAIVNO INV,D.FAPLNO RP,D.FAASNF A1,D.FAASNT A2,D.FAVONO VO,D.FARMTX RMK",
@@ -411,13 +411,16 @@ class Live {
       title = `採購 ${no}-${sq} ${r.DSC} / 廠商 ${m.pname(r.VD)}(${r.VD})` + (rq ? ` 需求部門 ${rq}` : '');
       meta = { '廠商': m.pfull(r.VD), '廠商代號': r.VD, '料號': r.ITM, '品名': r.DSC, '規格': r.SPC, '採購數量': r.QTY + ' ' + r.UM,
         '已驗收': r.RCV, '金額': r.AMT, '狀態': r.ST, '請購單': withSq(r.PR, r.PRSQ),
-        '需求部門': rq, '需求部門代號': r.RQ, '採購部門': ph, '採購部門代號': r.PH, '公司別': cp };
+        '需求部門': rq, '需求部門代號': r.RQ, '採購部門': ph, '採購部門代號': r.PH,
+        '建立人': m.ename(r.CR) || r.CR, '建立人代號': r.CR, '採購人員': m.ename(r.BY) || r.BY, '採購人員代號': r.BY,
+        '最後修改者': m.ename(r.LU) || r.LU, '最後修改者代號': r.LU, '公司別': cp };
     } else if (t === '物料採購') {
       const dn = m.dname(cp, r.DP);
       title = `物料採購 ${no}-${sq} ${r.DSC} / 廠商 ${m.pname(r.VD)}(${r.VD})` + (dn ? ` 部門 ${dn}` : '');
       meta = { '廠商': m.pfull(r.VD), '廠商代號': r.VD, '料號': r.ITM, '品名': r.DSC, '規格': r.SPC, '訂單數量': r.QTY + ' ' + r.UM,
         '入庫數量': r.INQ, '金額': r.AMT, '倉庫': m.whname(r.WH), '採購員': m.ename(r.BY), '採購部門': dn, '採購部門代號': r.DP,
-        '請購單': withSq(r.PR, r.PRSQ), '狀態': r.ST, '公司別': cp };
+        '請購單': withSq(r.PR, r.PRSQ), '狀態': r.ST,
+        '建立人': m.ename(r.CR) || r.CR, '建立人代號': r.CR, '最後修改者': m.ename(r.LU) || r.LU, '最後修改者代號': r.LU, '公司別': cp };
     } else if (t === '採購變更') {
       const dn = m.dname(cp, r.DP), why = r.R1 || r.R2, ver = r.VR;
       const tag = (ver === '0' || ver === '') ? '原始' : `第${ver}次變更`;
@@ -443,7 +446,8 @@ class Live {
       const dn = m.dname(cp, r.DP);
       title = `付款 ${no} ${m.pname(r.OB)}(${r.OB}) 金額 ${r.AMT} ${r.CUR}`;
       meta = { '付款對象': m.pfull(r.OB), '付款對象代號': r.OB, '金額': `${r.AMT} ${r.CUR}`, '付款類別': r.TY,
-        '部門': dn, '部門代號': r.DP, '傳票號碼': r.VO, '公司別': cp };
+        '部門': dn, '部門代號': r.DP, '傳票號碼': r.VO,
+        '最後修改者': m.ename(r.LU) || r.LU, '最後修改者代號': r.LU, '公司別': cp };
     } else if (t === '庫存異動') {
       const desc = m.mv.get(K(r.TX, r.TY)) || '', inm = m.iname(r.ITM), dn = m.dname(cp, r.DP);
       const kind = (r.PO && RCV_TY[r.TY]) ? RCV_TY[r.TY] : null, po = withSq(r.PO, r.POSQ);
@@ -508,7 +512,9 @@ class Live {
         ITEM: [['請購', 'D.PRITMN'], ['物料請購', 'D.PORLIT'], ['採購', 'D.PRITMN'], ['物料採購', 'D.POITEM'], ['採購變更', 'L.POITEM'],
                ['收驗', 'D.PRITMN'], ['庫存異動', 'D.IMTHPD']],
         WH: [['物料請購', 'D.PORLWH'], ['物料採購', 'D.POPOWH'], ['收驗', 'D.PRWHSC'], ['庫存異動', 'D.IMTHWH']],
-        EMP: [['請購', 'D.PRPRUR'], ['物料請購', 'D.PORHRQ'], ['物料採購', 'D.POBUYR'], ['收驗', 'H.PRRIUR'], ['請款', 'H.APPMRU'], ['資產卡', 'D.FAKEPR']],
+        EMP: [['請購', 'D.PRPRUR'], ['物料請購', 'D.PORHRQ'],
+               ['採購', `H.PRCRUR=${v} OR H.PRBUYR=${v} OR D.UTLUSR`], ['物料採購', `D.POBUYR=${v} OR H.POCRUR=${v} OR D.UTLUSR`],
+               ['收驗', 'H.PRRIUR'], ['請款', 'H.APPMRU'], ['付款', 'H.UTLUSR'], ['資產卡', 'D.FAKEPR']],
         DEPT: [['請購', 'D.PRRHDP'], ['物料請購', 'H.PORDPT'], ['採購', 'D.PRRQDP'], ['物料採購', 'D.POPDPT'],
                ['請款', 'H.APMDPT'], ['付款', 'H.APDEPT'], ['庫存異動', 'D.IMTHDM'], ['資產卡', 'D.FAMGDE']],
       }[kind];
@@ -718,7 +724,7 @@ class Live {
     for (const f of ['VD', 'OB']) if (r[f]) add('→', '廠商/對象', [this.node('PARTY', r[f])]);
     if (r.ITM) add('→', '品項', [this.node('ITEM', r.ITM)]);
     if (r.WH) add('→', '倉庫', [this.node('WH', r.WH)]);
-    for (const f of ['UR', 'BY', 'KP']) if (r[f] && this.m.emp.has(r[f])) add('→', '人員', [this.node('EMP', r[f])]);
+    for (const f of ['UR', 'BY', 'KP', 'CR', 'LU']) if (r[f] && this.m.emp.has(r[f])) add('→', '人員', [this.node('EMP', r[f])]);
     for (const f of ['DP', 'RQ', 'PH']) if (r[f]) add('→', '部門', [this.node('DEPT', r[f])]);
     return { me, rels };
   }

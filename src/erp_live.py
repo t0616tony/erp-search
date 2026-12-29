@@ -115,15 +115,15 @@ T = {
     like=['D.POPRNO', 'D.POITNM', 'D.PORLIT', 'D.POISPC', 'D.PORLPO'],
     codes=[('emp', 'D.PORHRQ'), ('dept', 'H.PORDPT'), ('item', 'D.PORLIT'), ('wh', 'D.PORLWH'), ('party', 'D.PORLSV')]),
  '採購': dict(key='PO', dt='D.PRPODT',
-    sel="D.PRCPCD CP,D.PRPONO NO,D.PRPOSQ SQ,D.PRPODT DT,D.PRPRNO PR,D.PRPRSQ PRSQ,D.PRITMN ITM,D.PRITMD DSC,D.PRITMS SPC,D.PRPOVD VD,D.PRPOPU QTY,D.PRPOUM UM,D.PRPDSO AMT,D.PRPDIU RCV,D.PRPLST ST,D.PRRQDP RQ,H.PRPHDP PH",
+    sel="D.PRCPCD CP,D.PRPONO NO,D.PRPOSQ SQ,D.PRPODT DT,D.PRPRNO PR,D.PRPRSQ PRSQ,D.PRITMN ITM,D.PRITMD DSC,D.PRITMS SPC,D.PRPOVD VD,D.PRPOPU QTY,D.PRPOUM UM,D.PRPDSO AMT,D.PRPDIU RCV,D.PRPLST ST,D.PRRQDP RQ,H.PRPHDP PH,H.PRCRUR CR,H.PRBUYR BY,D.UTLUSR LU",
     frm="PRDDTA.PRPODP D LEFT JOIN PRDDTA.PRPOHP H ON H.PRCPCD=D.PRCPCD AND H.PRPONO=D.PRPONO WHERE " + NOTVOID.format(a='D', c='PRVVCD'),
     like=['D.PRPONO', 'D.PRITMD', 'D.PRITMN', 'D.PRITMS', 'D.PRPRNO'],
-    codes=[('party', 'D.PRPOVD'), ('dept', 'D.PRRQDP'), ('dept', 'H.PRPHDP'), ('item', 'D.PRITMN')]),
+    codes=[('party', 'D.PRPOVD'), ('dept', 'D.PRRQDP'), ('dept', 'H.PRPHDP'), ('item', 'D.PRITMN'), ('emp', 'H.PRCRUR'), ('emp', 'H.PRBUYR'), ('emp', 'D.UTLUSR')]),
  '物料採購': dict(key='MPO', dt='D.POPODT',
-    sel="D.POCPCD CP,D.POPONO NO,D.POPSEQ SQ,D.POPODT DT,D.POITEM ITM,D.POITNM DSC,D.POISPC SPC,D.POPOVD VD,D.POPOWH WH,D.POPDPT DP,D.POBUYR BY,D.POPOOQ QTY,D.POPOUM UM,D.PORHAM AMT,D.PODSTQ INQ,D.PORLNO PR,D.PORLSQ PRSQ,D.POPLST ST",
-    frm="PRDDTA.POPOLP D WHERE " + NOTVOID.format(a='D', c='POVVCD'),
+    sel="D.POCPCD CP,D.POPONO NO,D.POPSEQ SQ,D.POPODT DT,D.POITEM ITM,D.POITNM DSC,D.POISPC SPC,D.POPOVD VD,D.POPOWH WH,D.POPDPT DP,D.POBUYR BY,D.POPOOQ QTY,D.POPOUM UM,D.PORHAM AMT,D.PODSTQ INQ,D.PORLNO PR,D.PORLSQ PRSQ,D.POPLST ST,H.POCRUR CR,D.UTLUSR LU",
+    frm="PRDDTA.POPOLP D LEFT JOIN PRDDTA.POPOHP H ON H.POCPCD=D.POCPCD AND H.POPONO=D.POPONO WHERE " + NOTVOID.format(a='D', c='POVVCD'),
     like=['D.POPONO', 'D.POITNM', 'D.POITEM', 'D.POISPC', 'D.PORLNO'],
-    codes=[('party', 'D.POPOVD'), ('emp', 'D.POBUYR'), ('dept', 'D.POPDPT'), ('item', 'D.POITEM'), ('wh', 'D.POPOWH')]),
+    codes=[('party', 'D.POPOVD'), ('emp', 'D.POBUYR'), ('dept', 'D.POPDPT'), ('item', 'D.POITEM'), ('wh', 'D.POPOWH'), ('emp', 'H.POCRUR'), ('emp', 'D.UTLUSR')]),
  # 採購變更：物料採購單的變更歷史（POPHLP 明細＋POPHHP 主檔），第 0 版＝原始、第 1 版起＝變更後
  '採購變更': dict(key='MPH', dt='H.POMDDT',
     sel="L.POCPCD CP,L.POPONO NO,L.POPSEQ SQ,L.POVERS VR,H.POMDDT DT,L.POPODT PODT,L.POMDCD MD,L.POITEM ITM,L.POITNM DSC,L.POISPC SPC,L.POPOVD VD,"
@@ -146,11 +146,11 @@ T = {
     exists=[("H.APPMNO", "SELECT DISTINCT C.APPMNO K FROM PRDDTA.APPACP C WHERE C.APCFNO LIKE {v}")],  # 發票號碼
     codes=[('party', 'H.APOBNO'), ('party', 'H.APPOVD'), ('emp', 'H.APPMRU'), ('dept', 'H.APMDPT')]),
  '付款': dict(key='PAY', dt='H.APPYDT',
-    sel="H.APCPCD CP,H.APPYNO NO,'' SQ,H.APPYDT DT,H.APOBCD OB,H.APCRCD CUR,H.APPTAM AMT,H.APPYTY TY,H.APDEPT DP,H.APVONO VO",
+    sel="H.APCPCD CP,H.APPYNO NO,'' SQ,H.APPYDT DT,H.APOBCD OB,H.APCRCD CUR,H.APPTAM AMT,H.APPYTY TY,H.APDEPT DP,H.APVONO VO,H.UTLUSR LU",
     frm="PRDDTA.APPYMP H WHERE 1=1",
     like=[], pref=['H.APPYNO', 'H.APVONO'],
     exists=[("H.APPYNO", "SELECT DISTINCT P.APPYNO K FROM PRDDTA.APPYDP P WHERE P.APNTNO LIKE {v}")],  # 票據號碼
-    codes=[('party', 'H.APOBCD'), ('dept', 'H.APDEPT')]),
+    codes=[('party', 'H.APOBCD'), ('dept', 'H.APDEPT'), ('emp', 'H.UTLUSR')]),
  # 固定資產（2026-12-24）：取得單 FAGETP（一次取得一批，資產編號 FAASNF～FAASNT）→ 資產卡 FAASMP（每個資產一張，FAGTNO 指回取得單）；
  # 兩者都記著請款單號 FAPLNO，所以固定資產經由「請款」往前連到收驗／採購／請購（資產卡本身沒有請購單號）
  '資產取得': dict(key='FAG', dt='D.FAPUDT',
@@ -674,13 +674,16 @@ class Live:
             title = f"採購 {no}-{sq} {r['DSC']} / 廠商 {m.pname(r['VD'])}({r['VD']})" + (f" 需求部門 {rq}" if rq else '')
             meta = {'廠商': m.pfull(r['VD']), '廠商代號': r['VD'], '料號': r['ITM'], '品名': r['DSC'], '規格': r['SPC'], '採購數量': r['QTY'] + ' ' + r['UM'],
                     '已驗收': r['RCV'], '金額': r['AMT'], '狀態': r['ST'], '請購單': r['PR'] + (f"-{r['PRSQ']}" if r['PR'] else ''),
-                    '需求部門': rq, '需求部門代號': r['RQ'], '採購部門': ph, '採購部門代號': r['PH'], '公司別': cp}
+                    '需求部門': rq, '需求部門代號': r['RQ'], '採購部門': ph, '採購部門代號': r['PH'],
+                    '建立人': m.ename(r['CR']) or r['CR'], '建立人代號': r['CR'], '採購人員': m.ename(r['BY']) or r['BY'], '採購人員代號': r['BY'],
+                    '最後修改者': m.ename(r['LU']) or r['LU'], '最後修改者代號': r['LU'], '公司別': cp}
         elif t == '物料採購':
             dn = m.dname(cp, r['DP'])
             title = f"物料採購 {no}-{sq} {r['DSC']} / 廠商 {m.pname(r['VD'])}({r['VD']})" + (f" 部門 {dn}" if dn else '')
             meta = {'廠商': m.pfull(r['VD']), '廠商代號': r['VD'], '料號': r['ITM'], '品名': r['DSC'], '規格': r['SPC'], '訂單數量': r['QTY'] + ' ' + r['UM'],
                     '入庫數量': r['INQ'], '金額': r['AMT'], '倉庫': m.whname(r['WH']), '採購員': m.ename(r['BY']), '採購部門': dn, '採購部門代號': r['DP'],
-                    '請購單': r['PR'] + (f"-{r['PRSQ']}" if r['PR'] else ''), '狀態': r['ST'], '公司別': cp}
+                    '請購單': r['PR'] + (f"-{r['PRSQ']}" if r['PR'] else ''), '狀態': r['ST'],
+                    '建立人': m.ename(r['CR']) or r['CR'], '建立人代號': r['CR'], '最後修改者': m.ename(r['LU']) or r['LU'], '最後修改者代號': r['LU'], '公司別': cp}
         elif t == '採購變更':
             dn = m.dname(cp, r['DP']); why = r['R1'] or r['R2']; ver = r['VR']
             tag = '原始' if ver in ('0', '') else f"第{ver}次變更"
@@ -706,7 +709,8 @@ class Live:
             dn = m.dname(cp, r['DP'])
             title = f"付款 {no} {m.pname(r['OB'])}({r['OB']}) 金額 {r['AMT']} {r['CUR']}"
             meta = {'付款對象': m.pfull(r['OB']), '付款對象代號': r['OB'], '金額': f"{r['AMT']} {r['CUR']}", '付款類別': r['TY'],
-                    '部門': dn, '部門代號': r['DP'], '傳票號碼': r['VO'], '公司別': cp}
+                    '部門': dn, '部門代號': r['DP'], '傳票號碼': r['VO'],
+                    '最後修改者': m.ename(r['LU']) or r['LU'], '最後修改者代號': r['LU'], '公司別': cp}
         elif t == '庫存異動':
             desc = m.mv.get((r['TX'], r['TY']), ''); inm = m.iname(r['ITM']); dn = m.dname(cp, r['DP'])
             kind = RCV_TY.get(r['TY']) if (r['PO'] and r['TY'] in RCV_TY) else None
@@ -778,7 +782,9 @@ class Live:
                 'ITEM':  [('請購', 'D.PRITMN'), ('物料請購', 'D.PORLIT'), ('採購', 'D.PRITMN'), ('物料採購', 'D.POITEM'), ('採購變更', 'L.POITEM'),
                           ('收驗', 'D.PRITMN'), ('庫存異動', 'D.IMTHPD')],
                 'WH':    [('物料請購', 'D.PORLWH'), ('物料採購', 'D.POPOWH'), ('收驗', 'D.PRWHSC'), ('庫存異動', 'D.IMTHWH')],
-                'EMP':   [('請購', 'D.PRPRUR'), ('物料請購', 'D.PORHRQ'), ('物料採購', 'D.POBUYR'), ('收驗', 'H.PRRIUR'), ('請款', 'H.APPMRU'), ('資產卡', 'D.FAKEPR')],
+                'EMP':   [('請購', 'D.PRPRUR'), ('物料請購', 'D.PORHRQ'), ('採購', f"H.PRCRUR={v} OR H.PRBUYR={v} OR D.UTLUSR"),
+                          ('物料採購', f"D.POBUYR={v} OR H.POCRUR={v} OR D.UTLUSR"), ('收驗', 'H.PRRIUR'), ('請款', 'H.APPMRU'),
+                          ('付款', 'H.UTLUSR'), ('資產卡', 'D.FAKEPR')],
                 'DEPT':  [('請購', 'D.PRRHDP'), ('物料請購', 'H.PORDPT'), ('採購', 'D.PRRQDP'), ('物料採購', 'D.POPDPT'),
                           ('請款', 'H.APMDPT'), ('付款', 'H.APDEPT'), ('庫存異動', 'D.IMTHDM'), ('資產卡', 'D.FAMGDE')],
             }[kind]
@@ -990,7 +996,7 @@ class Live:
             if r.get(f): add('→', '廠商/對象', [self.node('PARTY', r[f])])
         if r.get('ITM'): add('→', '品項', [self.node('ITEM', r['ITM'])])
         if r.get('WH'): add('→', '倉庫', [self.node('WH', r['WH'])])
-        for f in ('UR', 'BY', 'KP'):
+        for f in ('UR', 'BY', 'KP', 'CR', 'LU'):
             if r.get(f) and r[f] in self.m.emp: add('→', '人員', [self.node('EMP', r[f])])
         for f in ('DP', 'RQ', 'PH'):
             if r.get(f): add('→', '部門', [self.node('DEPT', r[f])])
