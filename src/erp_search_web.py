@@ -8,7 +8,7 @@
 #                                          每個人用「自己的 ERP 帳密」登入，各自一組 ERP 連線，看得到的資料
 #                                          = 自己帳號的權限。密碼只放記憶體、不存檔；關掉網頁 30 分鐘後自動登出。
 #                                          同一帳號 15 分鐘內登入失敗 2 次就暫停 15 分鐘（避免 ERP 帳號被鎖）。
-import os, sys, json, re, time, threading, tempfile, webbrowser, secrets
+import os, sys, json, re, time, threading, tempfile, webbrowser, secrets, base64
 from collections import deque
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
@@ -149,6 +149,10 @@ class H(BaseHTTPRequestHandler):
                 page = (PAGE.replace('__TYPES__', json.dumps(TYPES, ensure_ascii=False))
                             .replace('__VER__', updater.APP_VERSION).replace('__SERVER__', 'true' if SERVER else 'false'))
                 return self._send(200, page, 'text/html; charset=utf-8')
+            if u.path in ('/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'):   # 加到 iPhone／iPad 主畫面用的圖示（不含任何資料，免登入）
+                return self._send(200, ICON_PNG, 'image/png')
+            if u.path == '/manifest.webmanifest':
+                return self._send(200, MANIFEST, 'application/manifest+json; charset=utf-8')
             if u.path == '/api/status':
                 if not S: return self._send(200, {'ready': False, 'needcred': True, 'error': '', 'status': '請登入', 'user': '', 'update': UPDATE['v'], 'zip': updater.ZIP_URL})
                 user = S.user
@@ -323,14 +327,19 @@ class LocalTouch(H):   # 本機模式：任何請求都算「分頁還開著」
 
 PAGE = r'''<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><title>ERP 搜尋（網頁版） v__VER__</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ERP搜尋"><meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1d2229" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/manifest.webmanifest">
 <style>
-*{box-sizing:border-box}body{margin:0;font:15px "Microsoft JhengHei UI","Microsoft JhengHei",sans-serif;color:#222;background:#f4f3ef;height:100vh;display:flex;flex-direction:column}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}body{margin:0;-webkit-tap-highlight-color:transparent;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);font:15px "Microsoft JhengHei UI","Microsoft JhengHei",sans-serif;color:#222;background:#f4f3ef;height:100vh;height:100dvh;display:flex;flex-direction:column}
 header{background:#fff;border-bottom:1px solid #ddd;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 header h1{font-size:16px;margin:0 10px 0 0}header h1 small{color:#888;font-weight:normal}
 input,select,button{font:inherit;padding:5px 8px;border:1px solid #bbb;border-radius:4px;background:#fff}
 #q{width:320px}.d{width:110px}#ex{width:140px}
-button{cursor:pointer}button.pri{background:#2f6fd6;color:#fff;border-color:#2f6fd6}button:disabled{opacity:.5;cursor:default}
+button{cursor:pointer;touch-action:manipulation}button.pri{background:#2f6fd6;color:#fff;border-color:#2f6fd6}button:disabled{opacity:.5;cursor:default}
 #who{color:#555;font-size:13px}
 #status{color:#666;font-size:13px;padding:4px 14px;background:#fafaf8;border-bottom:1px solid #e5e5e5;min-height:24px}
 #upd{display:none;background:#fff3c4;padding:6px 14px;border-bottom:1px solid #e8d27a;font-size:14px}
@@ -338,18 +347,18 @@ main{flex:1;display:flex;min-height:0}
 #left{flex:3;overflow:auto;border-right:1px solid #ddd;background:#fff}
 #right{flex:2;overflow:auto;padding:12px 14px}
 table{border-collapse:collapse;width:100%}th,td{padding:5px 8px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}
-th{position:sticky;top:0;background:#f0efe9;font-weight:600}tr.r{cursor:pointer}tr.r:hover{background:#eef4ff}tr.sel{background:#dbe7ff}
+th{position:sticky;top:0;background:#f0efe9;font-weight:600}tr.r{cursor:pointer}@media (hover:hover){tr.r:hover{background:#eef4ff}}@media (hover:hover) and (prefers-color-scheme:dark){tr.r:hover{background:#243044}}tr.sel{background:#dbe7ff}
 td.t{white-space:nowrap;text-align:center;color:#555}td.dt{white-space:nowrap;color:#555}
 .tag{display:inline-block;font-size:12px;padding:1px 6px;border-radius:10px;background:#e8e6df}
 #me h2{font-size:16px;margin:0 0 8px}dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 10px;margin:0 0 14px;background:#faf9f6;padding:10px;border:1px solid #e5e2d8;border-radius:6px}
 dt{color:#666}dd{margin:0;word-break:break-all}
-#rels a{display:block;padding:5px 8px;border-bottom:1px solid #e8e8e8;color:#1a4fa8;text-decoration:none}#rels a:hover{background:#eef4ff}
+#rels a{display:block;padding:5px 8px;border-bottom:1px solid #e8e8e8;color:#1a4fa8;text-decoration:none}@media (hover:hover){#rels a:hover{background:#eef4ff}}
 .bn{background:#e8eef7;border-radius:6px;padding:6px 10px;margin:0 0 8px;font-size:13px}.bn.bw{background:#fbe0d6;color:#9a3412;font-weight:600}.chg{background:#fff3c4;color:#7a5a00;border-radius:8px;padding:0 6px;font-size:12px;font-weight:600}
 .muted{color:#888}#back{margin-bottom:8px}
 #login{display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);align-items:center;justify-content:center}
-#login form{background:#fff;padding:20px 24px;border-radius:8px;width:360px;display:flex;flex-direction:column;gap:10px}
+#login form{background:#fff;padding:20px 24px;border-radius:8px;width:min(360px,92vw);display:flex;flex-direction:column;gap:10px}
 #login h3{margin:0}#lerr{color:#c0392b;font-size:13px}
-@media (prefers-color-scheme:dark){body{background:#14171c;color:#e6e8eb}header,#left,#login form{background:#1d2229;border-color:#2c333d}input,select,button{background:#14171c;color:#e6e8eb;border-color:#3a424d}#status{background:#181c22;color:#98a2b3;border-color:#2c333d}th{background:#242b34}td,th{border-color:#2c333d}tr.r:hover{background:#243044}tr.sel{background:#2b3f63}dl{background:#181c22;border-color:#2c333d}#rels a{color:#8ab4f8;border-color:#2c333d}.tag{background:#2b3340;color:#cdd5e0}#left{border-color:#2c333d}}
+@media (prefers-color-scheme:dark){body{background:#14171c;color:#e6e8eb}header,#left,#login form{background:#1d2229;border-color:#2c333d}input,select,button{background:#14171c;color:#e6e8eb;border-color:#3a424d}#status{background:#181c22;color:#98a2b3;border-color:#2c333d}th{background:#242b34}td,th{border-color:#2c333d}tr.sel{background:#2b3f63}dl{background:#181c22;border-color:#2c333d}#rels a{color:#8ab4f8;border-color:#2c333d}.tag{background:#2b3340;color:#cdd5e0}#left{border-color:#2c333d}}
 .tag.t-請購,.tag.t-物料請購{background:#dbe8fb;color:#1a4fa8}.tag.t-採購,.tag.t-物料採購,.tag.t-採購變更{background:#dff2e1;color:#1d6b34}.tag.t-收驗,.tag.t-採購入庫,.tag.t-庫存異動{background:#fff0c9;color:#7a5a00}.tag.t-請款,.tag.t-付款{background:#fbe0d6;color:#9a3412}.tag.t-資產取得,.tag.t-資產卡{background:#e6e0f5;color:#4b3a8f}
 .acts{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}h3.g{font-size:14px;margin:14px 0 6px}.pl a,.dl a{display:block;padding:6px 8px;border-bottom:1px solid #8883;text-decoration:none;color:inherit}.warn{color:#c0392b;font-weight:600}
 td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
@@ -357,17 +366,20 @@ td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
 .tl{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin:0 0 10px;font-size:13px}.tl-s{background:#e8eef7;border-radius:8px;padding:3px 8px}.tl-s b{margin-left:5px}.tl-s i{margin-left:5px;font-style:normal;color:#888}.tl-miss{background:#fbe0d6;color:#9a3412}.tl-a{color:#888}
 .psum{background:#faf9f6;border:1px solid #e5e2d8;border-radius:6px;padding:8px 10px;margin:0 0 10px;line-height:1.6}.psum .lo{color:#1d6b34}.psum .hi{color:#c0392b}
 @media (prefers-color-scheme:dark){.tl-s{background:#24344d}.tl-miss{background:#4a2a1d;color:#f4a98a}.psum{background:#181c22;border-color:#2c333d}}
-@media (max-width:800px){button,input,select{padding:9px 10px}main{flex-direction:column}#left{flex:none;max-height:42vh;border-right:0;border-bottom:1px solid #ddd}#q{width:100%}body{height:100dvh}header{padding:8px 10px}header h1{display:none}#tgl{display:inline-block}.adv{display:none;flex-wrap:wrap;gap:8px;width:100%}.adv.open{display:flex}.d{width:42vw}#ex{width:100%}}
+@media (pointer:coarse){input,select,button{font-size:16px}#left,#right{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}}
+#cls{display:none}
+@media (max-width:800px){button,input,select{padding:9px 10px;min-height:40px}main{flex-direction:column}#left{flex:1;max-height:none;border-right:0;border-bottom:1px solid #ddd}#q{width:100%}header{padding:8px 10px}#right{display:none;position:fixed;inset:0;z-index:5;background:#f4f3ef;padding:calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left))}body.det #right{display:block}#cls{display:inline-block;margin:0 8px 8px 0}#me table{display:block;overflow-x:auto}dl{grid-template-columns:minmax(max-content,38%) 1fr}header h1{display:none}#tgl{display:inline-block}.adv{display:none;flex-wrap:wrap;gap:8px;width:100%}.adv.open{display:flex}.d{width:42vw}#ex{width:100%}}
+@media (prefers-color-scheme:dark) and (max-width:800px){#right{background:#14171c}}
 </style></head><body>
 <header>
  <h1>ERP 搜尋 <small>網頁版 v__VER__</small></h1>
- <input id="q" list="qh" placeholder="關鍵字（中文名／單號／代號，空白分隔＝同時符合）" autofocus><datalist id="qh"></datalist>
+ <input id="q" list="qh" enterkeyhint="search" autocapitalize="off" autocorrect="off" placeholder="關鍵字（中文名／單號／代號，空白分隔＝同時符合）" autofocus><datalist id="qh"></datalist>
  <select id="type"></select>
  <button id="go" class="pri" disabled>搜尋</button>
  <button id="clr">清除</button>
  <button id="tgl">條件</button>
 <div class="adv" id="adv">
- <span>日期 <input id="d1" class="d" placeholder="20260101"> ～ <input id="d2" class="d"></span>
+ <span>日期 <input id="d1" class="d" inputmode="numeric" placeholder="20260101"> ～ <input id="d2" class="d" inputmode="numeric"></span>
  <span>排除 <input id="ex"></span>
  <span>每類最多 <select id="lim"><option>100</option><option selected>300</option><option>1000</option><option>不限</option></select></span>
  <button id="xls" disabled>匯出 Excel</button>
@@ -384,12 +396,12 @@ td.low{color:#1d6b34;font-weight:600}td.high{color:#c0392b;font-weight:600}
 <div id="status">連線 ERP 中…</div>
 <main>
  <div id="left"><table><thead><tr><th style="width:80px">類別</th><th style="width:100px">日期</th><th>標題</th></tr></thead><tbody id="rows"></tbody></table></div>
- <div id="right"><button id="back" hidden>← 上一筆</button><div id="me" class="muted">點左邊一筆看單據內容與關聯</div><div id="rels"></div></div>
+ <div id="right"><button id="cls">← 回清單</button><button id="back" hidden>← 上一筆</button><div id="me" class="muted">點左邊一筆看單據內容與關聯</div><div id="rels"></div></div>
 </main>
 <div id="login"><form>
  <h3>登入 ERP 搜尋</h3>
  <div id="lhint" class="muted" style="font-size:13px"></div>
- <input id="lu" placeholder="ERP 帳號" autocomplete="username">
+ <input id="lu" placeholder="ERP 帳號" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
  <input id="lp" type="password" placeholder="ERP 密碼" autocomplete="current-password">
  <div id="lerr"></div>
  <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="lcancel">取消</button><button class="pri">登入</button></div>
@@ -480,7 +492,7 @@ function drawDetail(j,o){   // o: {bn:提示文字, warn:是否警示, prev:上�
  $('#me').dataset.id=j.me.id;$('#me').classList.remove('muted');cur=j;
  $('#me').innerHTML=(o.bn?`<div class="bn${o.warn?' bw':''}">${o.bn}</div>`:'')+`<h2>${esc(j.me.title)} <span class="muted">[${esc(j.me.dt)}]</span></h2><div class="acts"><button id="cp">複製關聯</button><button id="cps">複製短版</button><button id="wt" data-id="${esc(j.me.id)}">${isWatched(j.me.id)?'取消追蹤':'加入追蹤'}</button>${itm?`<button id="ph" data-item="${esc(itm)}">歷史單價</button>`:''}</div>${o.head?'':tlHtml([j.me].concat(j.rels))}<dl>`+Object.entries(j.me.meta).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}${mark(k,v)}</dd>`).join('')+'</dl><b>關聯（點一下可跳）</b>'+(o.head?' <span class="muted">查詢中…</span>':'');
  $('#rels').innerHTML=o.head?'':j.rels.map(x=>`<a href="#" data-id="${esc(x.id)}">${esc(x.arrow)} ${esc(x.rel)}：${esc(x.title)}${x.dt?` <span class="muted">[${esc(x.dt)}]</span>`:''}${pids&&!pids.has(x.id)?' <span class="chg">新</span>':''}</a>`).join('')}
-async function show(id,push=true){if(!id)return;const my=++seq;
+async function show(id,push=true){if(!id)return;const my=++seq;openDet();
  if(push&&$('#me').dataset.id)hist.push($('#me').dataset.id);$('#back').hidden=!hist.length;
  const old=dstash.get(id);$('#rels').innerHTML='';
  if(old)drawDetail(old.j,{bn:`更新中…（先顯示 ${hhmm(old.t)} 的內容）`});else{$('#me').innerHTML='查詢 ERP 中…';delete $('#me').dataset.id}
@@ -509,9 +521,14 @@ $('#wlb').onclick=async()=>{if(!ready)return;say('檢查追蹤名單中…');awa
  panel(`<h2>追蹤名單</h2><div class="muted">在單據內容按「加入追蹤」。這裡告知新連上的關聯（例如請購出現採購、驗收、請款）。只在開啟網頁或按這裡時檢查；名單存在這台電腦的瀏覽器。</div>`+
   (a.length?a.map(w=>`<h3 class="g ${w.newRels&&w.newRels.length?'warn':''}"><a href="#" data-wid="${esc(w.id)}">${w.newRels&&w.newRels.length?'🔔 ':''}${esc(w.title)}</a></h3>`+(w.newRels&&w.newRels.length?'<div class="dl">'+w.newRels.map(r=>`<a href="#" data-id="${esc(r.id)}">新：${esc(r.arrow)} ${esc(r.rel)}：${esc(r.title)}</a>`).join('')+'</div>':'<div class="muted">無變化</div>')).join(''):'<p>還沒有追蹤的單據。</p>'));
  say(watchNew?`${watchNew} 筆有新連線`:'追蹤名單沒有新連線')};
-function panel(h){$('#me').dataset.id='';$('#me').classList.remove('muted');$('#me').innerHTML=h;$('#rels').innerHTML='';cur=null}
+const mq=window.matchMedia('(max-width:800px)');
+function openDet(){if(!mq.matches||document.body.classList.contains('det'))return;document.body.classList.add('det');try{history.pushState({det:1},'')}catch(e){}$('#right').scrollTop=0}
+function closeDet(fromPop){if(!document.body.classList.contains('det'))return;document.body.classList.remove('det');if(!fromPop){try{history.back()}catch(e){}}}
+window.addEventListener('popstate',()=>closeDet(true));
+$('#cls').onclick=()=>closeDet(false);
+function panel(h){openDet();$('#me').dataset.id='';$('#me').classList.remove('muted');$('#me').innerHTML=h;$('#rels').innerHTML='';cur=null}
 function copyText(t){const done=()=>say('已複製，可貼到 LINE 或信件');if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,()=>fb());else fb();
- function fb(){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{document.execCommand('copy');done()}catch(e){say('複製失敗，請手動選取')}a.remove()}}
+ function fb(){const a=document.createElement('textarea');a.value=t;a.setAttribute('readonly','');a.style.cssText='position:fixed;top:0;left:0;opacity:0;font-size:16px';document.body.appendChild(a);a.focus();a.select();a.setSelectionRange(0,t.length);try{if(!document.execCommand('copy'))throw 0;done()}catch(e){say('複製失敗，請手動選取')}a.remove()}}
 $('#me').onclick=e=>{const b=e.target.closest('button');
  if(b&&b.id==='cp'&&cur){copyText([cur.me.title+' ['+cur.me.dt+']'].concat(cur.rels.map(x=>`${x.arrow} ${x.rel}：${x.title}`+(x.dt?` [${x.dt}]`:''))).join('\n'));return}
  if(b&&b.id==='cps'&&cur){copyText(`${cur.me.title.split(' ').slice(0,3).join(' ')}\n`+shortText([cur.me].concat(cur.rels)));return}
@@ -542,7 +559,7 @@ $('#back').onclick=()=>{const id=hist.pop();$('#back').hidden=!hist.length;show(
 $('#tgl').onclick=()=>$('#adv').classList.toggle('open');
 $('#go').onclick=search;
 ['#q','#d1','#d2','#ex'].forEach(s=>$(s).addEventListener('keydown',e=>{if(e.key==='Enter')search()}));
-$('#clr').onclick=()=>{['#q','#d1','#d2','#ex'].forEach(s=>$(s).value='');$('#type').value='全部';$('#rows').innerHTML='';allRows=[];shownN=0;$('#me').className='muted';$('#me').textContent='點左邊一筆看單據內容與關聯';delete $('#me').dataset.id;$('#rels').innerHTML='';hist=[];$('#back').hidden=true;say('已清除');$('#q').focus()};
+$('#clr').onclick=()=>{['#q','#d1','#d2','#ex'].forEach(s=>$(s).value='');$('#type').value='全部';$('#rows').innerHTML='';allRows=[];shownN=0;$('#me').className='muted';$('#me').textContent='點左邊一筆看單據內容與關聯';delete $('#me').dataset.id;$('#rels').innerHTML='';hist=[];$('#back').hidden=true;closeDet(false);say('已清除');$('#q').focus()};
 $('#xls').onclick=()=>{const p=params();if(!p.get('q').trim()&&!p.get('d1')&&!p.get('d2')){say('請先輸入搜尋條件');return}
  say('匯出中（查 ERP 全部符合資料，並展開 請購→採購→進貨→請款→付款）…完成後會出現在瀏覽器的下載');
  fetch('/api/export?'+p).then(async r=>{if(!r.ok){let m='匯出失敗';try{m=(await r.json()).error||m}catch(e){}say(m,true);return}const cd=r.headers.get('Content-Disposition')||'',mm=/filename\*=UTF-8''([^;]+)/.exec(cd),b=await r.blob(),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=mm?decodeURIComponent(mm[1]):'ERP搜尋.xlsx';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);document.body.removeChild(a)},2000);say('匯出完成，檔案在瀏覽器的下載')}).catch(e=>say('匯出失敗：'+e.message,true))};
@@ -550,6 +567,12 @@ $('#quit').onclick=async()=>{try{await fetch('/api/quit',{method:'POST'})}catch(
 setInterval(()=>fetch('/api/status').catch(()=>{}),30000);  // 心跳：分頁開著就不會自動結束／登出
 poll();
 </script></body></html>'''
+
+ICON_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAU2UlEQVR42u2de3DcV3XHz7n39/vtb1+SdvWyJEu240f8ih1wHGIbJ8EmYYbhnbgO5EWSEjqTFhjapDCdgbQF2iYNU5IwnbY8nFIegzMkPEpgkpjQQGJsiPEDP7DjSJZfsmxZq339dn+/e0//uJJsSyvZxLZ2tTrf2fFopN317v4+e+455557Di795G5gsUpJ8EfAYjhYDAeL4WAxHCyGg8VwsBgOFsPBYjhYDAeLxXCwGA4Ww8FiOFgMB4vhYDEcLIaDxXCwGA4Wi+FgMRwshoPFcLAYDhbDwWI4WAwHi+FgMRwsFsPBYjhYDAeL4WAxHCyGg8VwsCaZrOp7S4iACAiICERAROf+dej3QERw7h9Z1QgHIghEAFCaCj75ASlNmsASKCUAAeDgv35AmkAKkAIdC22JQiAAaM2cVBccCCAEElDBJ6+oCKAmLDsanbakvWC66zqivcFpTVpnsQH7jhZSWXUiFXT2FA6dLPamgmxOSYERR9gWEpDWTMUkh8OYCl/RQDYQiB2NznVXRpfNjiyZFW5L2mFnTF9q+dzo8M+ZvO7sLWx7Pb/lQHbr/tyJlG8JjISEFKg02xHASdfeGhEkoufrXFE31lhrlsRvvrpm+dxozD0DhCYgIqJB58PYDCPjZiCAQEQ887Q9/cErezM//V3qN3/MZT0VC0tryiMyyeCQAguBznq6vd657frELSvqmuts8ydzIY2/iRf2bERAAESEiGLoMX884n3rpb4fb00N5FRNRE5lKzJp4BAIBJDKqelJZ/3qxG2rE/VxCwCUBgAaYQbehIhA05nnOXCssGHTqZ9sTWU9XRORmmgK+quTAw5LYtbTRHTXmvq/eFdDchCLS8DEaJklSQo0iDz6TM/zvx+IhYUtxVQzIXLadQ9UPhmn0sHc1tBj907/yPXJcEgoTQgoxKUnY9jV1QSaoKHGeu/y2sYaa8v+XDqvwiExpfCoaDgEAiCczqgPXVf35P3tc1rcN4HFiOXgAh+ICAJBExDAkpnh6xfFdh7yDvYUYq6cOnxULhxCgK8o79PDt7U++MHmkC2UBnkBWGiCIRfBJErPuWkadC+IBrOo4yOCCEpTU639vuW1/Tn16t5sNCQAGY5yRiVQKJJjiy/c3rr+7QmlTb7r/EyYuEMgiqGwZSCnigEVAyr45CsI2Yhn3WHwUeNSIhC1BsfGNUvivqLN+7K2vCwrGifBLshmeD7FwvIbf9WxqCMcKLIkjo8FEAgxuGa8frxw8Hhh72Fvd7eXyqlDvUWTICciKXFmo5OIWQvb3YXt7pyWUHOdDUN593HcWyGMvYGHPtg8e1roM/99JOYKs0fDcExojssPyLHENz8xY2G7Oz4ZZoGQAgHhjZ7iL3amN+1M7+rKZzylFFgShQDHQnMFEYAIjp7ytYZnf9NvSayPW9fMiay5Kn7D4lj9+SIgRJAIgaJbVtQBwYMbDtfFZHXDUXGhLCJkPP3le6e/d3nt+GQoPRhw7ujMb/z16R//NpXKKsfCsCPkUEprdHrC5EwBgICCAHJFrTS1Nzh/tirxgbfVTW+wAUDr8ZawQJMl8Asbj3/9+ZP1cStQVQtIZfkclsC+jPrHj7TeujIxDhkmsykFdvUWH32m54sbj287mHMsEQtJWyKZO9Dg3Uo8dugmEMKOCDsi66mXdmV++tqAV6SFHeGQjcaElMYXUBHduDje3etvO5iLVm/8UkFwWBJPZYJbVyb+5gPN45BhvtaI8O1f9n36G4d/sy8bdUXYkcYn+FMvk6FECoy50vNp086BX+7KzGoOzWh0zPbsaEKG92tWLohu2pnpTQWOjVW5vlQKHEJArkBzWkJP3t9uW2KshV9pkALSefXZbx396k97LYnxsNT6EjiGmkAIiLnyRMr/4ZaUFHDtvKhxOUvyQQSuI66eFX5mcwovOH3CcLxJFQN6/P72K6aFzHUai4x9R7wH/uPwL3amG2osY0guoTSBY6Ml8fnt6e6TxZXzoyFb6DH4CDRNS9hS4Avb07FQFS4uFVFDKgWkcuqetQ3Xzo0aAsYiY3e3d9e/de06lG+ssQJ1WTbDjB1qqrGefqX/z588lM4rMUbIKhGVpvveWX/dldG0p4RgOC5DeFIIqC3pPPDuBuMklrxgUsCBY4V7Hu9K51VtRPqXOUbwFTXXWVsPZD/21UNeUROU4AMRANCS+OAHm4kA2HJcerOBmMnrO25IxsNSE4024KY4ZyCvHtxwpC8TREJiYqJHP6D6mPXqvuwXnz5u9llK2jxFsGx25IbF8XReS8FwXFKz4fm6vcFZvzpBBCWjR0UkEP7he8e3HczVReRE5hV8RY011lOb+r7zf31SmNqRUW+BAAA+/q766kuYlhkOgZgr6DtuTNZFZUm/T2mwBH7/V6c3vnK6ocbyJzzjpDQlY/KLG4/vPexJUcL/FQI0wTVzou+4Kp72dDV5HqK8ZsNXurHWXreyjqCEt2HClu6TxUef6amNyLLU2hCBFOArevh7x3xFg2Xsoxc+gDtvTBJV1X6tKK/ZyHh67dJ4Mm6N5W0gwH/+/NTJgcCxypZoUhpqXLl5X/a53w0IhNHGSyIQwfK5kQXtbq5AVZPzKKsRJJKI735rDQAAYckIZU93/gevnq6LyfJuYSiiqCue+N9er6jNDu25NhAUUcgWa6+Ke0Utq4WOssGBCF5AHU3OW2ZHoNSaYj7/777cny9qUe5PmwhcGw8e957fnkYoEbmY+p+1S+PhkFDV4peWDQ6BmC/olfNjUVMTiiVW+u7e4o+39sfDshI2PgnAtvAbL5wKFI2GVQgggAXT3bmtrlckFAzHxVgOAEBYPicylhkHgBd3pvszypZYCfklrSHiiL2HvT2HPcQSYYvWZElcOjNc8HV1FBKWDQ5f65qwXDrLHbbJI+wKEWzakbEt1BWTehSInq9f2J4GgLFe1TVzIsAO6cUGsQG0JJ3mOpsARnyapEEgHOot7OjMhUOick42KyDXFi/tyviK5KilxdQQzWsNxdwqOeFSRjioLWm7thi9J25g2H+skPGUVVHfQgLbgqN9xb50gGMcemirt2vCVqCrIaAtExyAgaYr21wAGL21akp29nQXAgUVVeVNBJbAVE69fqwApeDQBGFHzGhy/IDhuAhvVGsw5+Kp1NIOAHuPeJasIIdj+LUVfdp7pDCW22FJdB1RHU0+ygMHAdkWtiat4aV6BDpK0+mMqsxNTkQ4ORCMFe4CQFvS1gQ4+f3SMsFBYAnoaHRGOaODZXnZgu7qLdpWxdVmaiBL4L6jhWELd+6LJwDoaHSUJmTLcRHGA/yAxll3RAV/uuO/tnHeF8PxJ9jnqhRvvE2Eaanc1zY1DtqXdctejPflswRW7CWwx02/VE29T7mSYOgHtKe7MJzVGJEtiIbkzCbH9ysuWyAAfUULprsAMLpzqXFR93R7lqi4IHwy5TkUQbagSy4fBIAIybhlOi9UoEtRH5fj3CHj6epwO8qW55AIx/r8knkOExAu7nC1pkrLFigi18FF7aX3CxGgGNCpdCAlw3ERzqYl8WBPseRhQ/OhX9kWsi2sqKbT5pRbXdSa0eSMjkoGMzSeOtbnV2CGZvLAQWBb2H2ymCuUOE9mPvS5raFk3PIraQcLEQpFmj0tVBMpUStv3kXXiWJ/TlmC4bgYOCT2DviHeotQagdLETTV2svnRvMFqpxsmPFGb1oal6KESTMe6O7DhaopIy1b1GUJzOb1toN5KLmDRQQANy2Nq0pyOwJNNWF54+IYAMjRDgciAPz2QE4gEnA9x0X6pAI3/zEHpTYpBCIBrF4YbW9wvKAinH8pIOvpa+dFOxpDmmBElSgRSIRcQe/ozLkOVseJ+7LBoQnCLm7Znz05EJR0O7SGRMz68OpkJl8RVtr4m/ffXPrYo+kb87vXc10niq5VJb1cRBk/a0eKE/3+5n1ZKJ1QAiL4wNtqpyXsoiqz8RACsgW9fG70rbMjZpbP6DeEAC9sT6uSpzoZjje3svxoa4qgRMWXSZW2JO171tT3Z7VVVr8UAZSGT7+vSZYKQ4hACOzPBi/tSkdCQvO5lUuwsmiIumLz3mxnT0GUKvY3jQ9uvyGxuMPNlK87iiWxL6NuWVG3bE6kZG8ZTYAAv9iZOdRbNFWxDMel8fIyBfXNF/ugVB4dEYAgFpYP39aiyzSsTyDki7qj0fnMLc2le8vQYL30U5v6XFtU06i4MsOhCOJh+aMt/V0nCmKMBgeBpmvnRT/9/ua+tLLlhC4u5j/zFT1yd1siZpXM5yoCgfCzbQM7OnOREFZTZ7By7y4TWAIHcurrL/ThqB3a4YyI0vTxdzXcuirRkwomkg8psXcg+Pz6lrfNi6qSnWuHzMbXnj9VfQ0ny196oIhqIvKHW/q7eotSYMm6bXMA7uHbpq2cHz2VmQg+EMCS2JsKPnZzw+03JMdsYzdkNnZ25qJV11CwAupSCKSAnKe/tPE4jFEAZox5PCz/64GOa+dGewcC63KmPgQCIpzo9+99Z/3n1rfoMdrYmVXmdCZ47NkT1RSknDGcldCHlAjCDu7q8lrr7atmhJUucTFMZOva4t3LalM59ererOsIeRn2tyyJnk8Fn/7+I62feE+T1oNTV0raPCnw89899qs9mbqoDHS1jWGpoCa1tiVe3ZtduyTeUGOZSzKaDyJwLFyzJN5QY728O+MVdDgkLhUepmv26YxqTdpP3N/xnmtqTd+psXopWwKf3dz/+E96W5N2KqdDFvscl8142BLSefXQU0e8ooYxOvMZPjTBnTcmv/vXs66+InJqICgGJAVeTJJMChAIOU+n8/qWFYmn//aKlfOjJQ3YcIZGCth/rPDghiOP3Tt9wydnxl2RK1CVtZqsIMtBBOGQONhTSGXV2iVxpUmUujjDo7WmJewPrUjMaHL2HfGOnQ40kWOhEBfqi5gpbkIgEWQ87Qe0bE70n+5su++m+khIjOWBDqa8BKSy6p6vdH7qfU3rViWScWvVgujPXktnC9qpIvtRWSM1NEHMla/szSpNb18YC1RpPkz8YvY4FrS7t65MzJ4WOtLnHz8dZDxFgChQyjOzusTQgDeBKNHMJYZAkVekTEGHLLFyfvThD7d86r1NHY2OiTjGysbSUD/B2x/rXLcqcec76k2X7eY6e9WC2HOvDVQTH5U4V1YgZDz9z3e1fWhF3Tjf4KG1f7BVhibY/kbuxR3pl3dnjvb5qawyTUtHbMr4igRCyMZEzLqiObR2afz6RbHZ00LD68U4SfrhsOWhDUcWtrsfXVs/PPrDvIzd3Z5pwB12UGmG43K8JgQiyBb0l+5oXbcqYdb+cVYLAtD6TDcVpeFEv/9GT2F3t9eXUfuOeibs1US2hQumu8m4tWC6O6s5lIzJYXtAdJ7zJgbTQNFnv3V0flvovpsaRgyFqT4+KnQitUEhlVMfXVP/ufUt5/1OD3+zh4dJX1iGBbQ+Z5D9mGQokhIHcurur3S+/9q6s23GaDNWNXxU7lxZRAg7YvO+bFdvccWVUdcR47ggZ/mYSAAwNDnWTJc1Ew3MTZmxb4TD9x/fgzXBkZS4p9u774mudasSY5FhPCGlqWr8jwo+K0ugNSRj1rOb+9c/+sbv38hZEongvN9FMzdJCjQ3YaKSoZtlfikuqCLH9MCUAr7/69Pv/9Lrd62pv3tN/fhjCaVApWlhu/vNT8yIh2W+OInj20qfZa8Joq48kfJ/tGWAAJbNjkiBZvv+stZbmQGAAvHkQPC57xz99+dO/us909etSpx3yG012Y9JQHWgKBISAuGRH/Tc8eXOV/dmBQ5OAVaXej/DPKcxAIGiZzb3r3vk4NOv9DfWWlfNcAEuNEFeHfajQh3SkouFlJjOKwBYvTB27zsbVs6PnmX8LypDaoYXm4tqwt2fbE1t2HRqZ1c+4ohwSGQ9HXXFU5+cubDdVfpCfd7J7p9OGjgGDZ0AIEjntRBww6L4basTb18Yc6zhIJYAwLiY53EzAWBw8Cwh4HAcdCodbNqR/vYv+3Z05kO2MHutptd2vkjxsDRzsqcIH5MMjmGjTUQZT2uCBe3ujYtia5bEl8yMnG26h0YPj1x3BCDgyE2TrKe37M++uCP98h8y3SeLIRsjIUlEZ9dnTEE+JiUcw1YEAXMF7fk67Ii5LaHFM8LL5kTmtYbaG5zaiBzfz+3PBm/0FPd0e789kNt1KN91oqiIIiERssQILKYsH5MYjqHQABBRE3lFKgQaAKIhURuRM5tCtoXtDU5r0jZrh7n/vqPeQFadzqpjfX5/VhV8jQiuI0I2IqCm84wjnVJ8THo4RlBiLoPSVAxIa9BEI66BKSGzJFoSLIliKLN+4WHP1OGjeuA4513h4MiO0XsyZMqYCegi+r5NET4EVKNMzltrUJqCc29KG4tyUadglIawg+m8uufxrt3dnslqVF/+ozrhmABNBT4YDuaD4WA+GA7mg+FgPhgO5oPhYD4qkw+Gg/lgOJgPhoP5YDiYD4aD+SgrHwzHJOAjVzh/yTvDMUX5qI3KgZySE84HwzEJ+Nj40Ky3XBFJZSd6CjPDUfl8QHuD87W/7LhqRjjj6Yns1MtwVD4fECiKh+W/3NUadoTWMGGtxxiOScCHJVFpmtfmXr8ons5ryXAwHyNEBDdfHTfDMxkO5uOMTGl9S9KyJdJEHcpmOCaV/ZjY8WAMR+XwcR4qiGDP4YIfECIvK1OOj/H70iAi/HzbgCUnbrogw1EBfOTUvU90He3zpYBAlbibH5AU8ML29Jb92Zgr9ESdg2I4ys9HxBV96eBTXz+czitLDh7n1HrwUJbWYFv4h0Pe3/3PUVsi+xxTSybH9drrubu/0rWzKy+HupYJAeaH514buO/JrnReTfBIl+o8KzsZJQVmPBUJiVULYjctjbckbEDYc9h7flt664GsLdGxUU/swVqGo4IkBCgN2bwGACkBAHxFlsCYKy7m2PeblsWXpHKkNSBAbVQCgMl0ISIB6TKdxGc4KtBFPctElLVDJTukLIaDxXCwGA4Ww8FiOFgMB4vhYDEcLIaDxXCwWAwHi+FgMRwshoPFcLAYDhbDwWI4WAwHi+FgsRgOFsPBYjhYDAeL4WAxHCyGg8VwsBgOFsPBYjEcLIaD9Sb0/zgvI6fROPI2AAAAAElFTkSuQmCC")
+MANIFEST = {'name': 'ERP 搜尋', 'short_name': 'ERP搜尋', 'start_url': '/', 'scope': '/', 'display': 'standalone',
+            'background_color': '#f4f3ef', 'theme_color': '#ffffff', 'lang': 'zh-Hant',
+            'icons': [{'src': '/apple-touch-icon.png', 'sizes': '180x180', 'type': 'image/png'}]}
 
 class Server(ThreadingHTTPServer):
     """獨占埠號：Windows 上預設的 SO_REUSEADDR 會讓第二份程式綁到同一個埠、把連線搶走，

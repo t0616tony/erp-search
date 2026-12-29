@@ -24,7 +24,7 @@
 3. 打開「ERP搜尋」，輸入**自己的 ERP 帳號密碼**（用 Android 金鑰庫加密，只存在自己手機）。
 4. 手機要連**公司 Wi-Fi 或 VPN** 才查得到。功能和電腦版相同：搜尋（含備註）、看單據內容、點關聯跳轉、返回鍵回上一張、匯出 Excel（請購→採購→進貨→請款→付款 一組一列）。
 5. **v1.3 起會自動檢查更新**：有新版時上方出現黃色提示，點一下用瀏覽器下載，下載完點開 `ERP-search.apk` 覆蓋安裝（帳密保留）。
-- 需要 Android 8.0 以上。**iPhone 目前不支援**（iOS 不能自行安裝非 App Store 的 App）。
+- 需要 Android 8.0 以上。iPhone／iPad 不能裝這個 App（iOS 不能自行安裝非 App Store 的 App），改用 Safari 開共用主機網頁並「加入主畫面」，見下方「iPhone／iPad」。
 
 ## 關聯
 - 事務：請購 → 採購 → 收驗 → 請款 → 付款
@@ -46,3 +46,11 @@ pwsh -File android\build-android.ps1 -Version 1.4 -Code 4 -KeyDir <簽章金鑰�
 ```
 產出 `dist\ERP-search.apk`。搜尋邏輯在 `android/assets/erp.js`，是 `src/erp_live.py` 的逐行移植，兩邊要一起改。
 簽章金鑰在 `%USERPROFILE%\.erp-search\`（不進 git）。之後發新版要用同一把金鑰，手機才能直接覆蓋更新。
+
+## iPhone／iPad（網頁版加入主畫面）
+1. iPhone 連上公司 Wi-Fi（或公司 VPN），用 **Safari** 開共用主機網址（例如 `http://<主機IP>:8765`；電腦名稱解析不了就用 IP）。
+2. 用自己的 ERP 帳密登入，確認能搜尋。
+3. 點下方「分享」→「加入主畫面」→ 名稱 ERP搜尋 →「加入」。之後從主畫面圖示開啟，像 App 一樣全螢幕。
+- 點一筆單據會整頁顯示內容，左滑（或按「← 回清單」）回到清單。
+- 閒置 30 分鐘會自動登出，重新輸入帳密即可。匯出 Excel 會出現在 Safari 的下載（檔案 App）。
+- 不要把共用主機開放到網際網路；在外面請先連公司 VPN。
