@@ -96,6 +96,7 @@ class App:
         self.jobs = queue.Queue()
         self.busy = False
         self.seq = 0           # 只顯示最後一次請求的結果
+        self.dstash, self.dhead = {}, {'done': True}   # 看過的單據（只用來先顯示，一定會再問 ERP）；換帳號就清掉
         root.protocol('WM_DELETE_WINDOW', self.quit)
         self.say('連線 ERP 中…（只讀，不會修改資料）')
         threading.Thread(target=self._connect, daemon=True).start()
@@ -108,7 +109,7 @@ class App:
     def say(self, s): self.status.config(text=s)
     def _connect(self):
         try:
-            self.live = Live(workers=4, on_status=lambda s: self.jobs.put(('status', s)))
+            self.dstash.clear(); self.live = Live(workers=4, on_status=lambda s: self.jobs.put(('status', s)))
             self.jobs.put(('ready', None))
         except NeedCred:
             self.jobs.put(('needcred', ''))
@@ -197,6 +198,8 @@ class App:
                     self.say('已連線 ERP（即時資料）。關鍵字可空白分隔多個（同時符合）；日期 20260101 或 2026/01/01')
                 elif kind == 'search' and v[0] == self.seq: self._show_search(*v[1:])
                 elif kind == 'detail' and v[0] == self.seq: self._show_detail(*v[1:])
+                elif kind == 'detail_err' and v[0] == self.seq: self._detail_err(*v[1:])
+                elif kind == 'detail_head' and v[0] == self.seq and not self.dhead['done']: self._draw_detail(v[1], head=True)
                 elif kind == 'export': self.say(v[1])
         except queue.Empty: pass
         self.root.after(100, self._poll)
@@ -273,22 +276,61 @@ class App:
 
     # ---------- 單據內容＋關聯
     def show_node(self, nid):
+        """每次都問 ERP。看過的單據先立刻顯示上次內容（標「更新中」），ERP 回來後換成最新並標出變動；失敗時標明是幾點的舊資料。"""
         if not self.live or not nid: return
-        self.detail.delete('1.0', 'end'); self.neigh.delete(0, 'end'); self.neigh_ids = []
-        self.detail.insert('end', '查詢 ERP 中…')
-        self.bg('detail', lambda: self.live.detail(nid))
-    def _show_detail(self, res, secs):
+        self.seq += 1; my = self.seq
+        old = self.dstash.get(nid)
+        if old: self._draw_detail(old[1], banner=f'（更新中…先顯示 {time.strftime("%H:%M:%S", time.localtime(old[0]))} 的內容）')
+        else:
+            self.detail.delete('1.0', 'end'); self.neigh.delete(0, 'end'); self.neigh_ids = []; self.detail.insert('end', '查詢 ERP 中…')
+        self.dhead = {'my': my, 'done': False}; st = self.dhead
+        def full():
+            t0 = time.time()
+            try: self.jobs.put(('detail', (my, self.live.detail(nid), time.time() - t0, nid)))
+            except Exception as e: self.jobs.put(('detail_err', (my, nid, str(e))))
+        def head():   # 先顯示單據本身，關聯接著補
+            try:
+                r = self.live.detail(nid, head=True)
+                if r[0] and not st['done']: self.jobs.put(('detail_head', (my, r)))
+            except Exception: pass
+        threading.Thread(target=full, daemon=True).start()
+        if not old: threading.Thread(target=head, daemon=True).start()
+    def _draw_detail(self, res, banner='', warn=False, prev=None, head=False):
         me, rels = res
+        pm = prev[0]['meta'] if prev else None; pids = {x['id'] for _, _, x in prev[1]} if prev else None
         self.detail.delete('1.0', 'end'); self.neigh.delete(0, 'end'); self.neigh_ids = []
-        if not me: self.detail.insert('end', '查無此單據（可能已作廢）'); self.cur = None; self.tl.config(text=''); self.set_act_state(); return
-        self.cur = (me, rels); self.tl.config(text=gx.timeline_text([me] + [x for _, _, x in rels])); self.set_act_state()
+        self.cur = (me, rels); self.tl.config(text='' if head else gx.timeline_text([me] + [x for _, _, x in rels])); self.set_act_state()
+        if banner: self.detail.insert('end', banner + '\n\n')
         self.detail.insert('end', f"{me['title']}    [{me['dt']}]\n\n")
         for k, v in me['meta'].items():
-            if v: self.detail.insert('end', f"  {k}：{v}\n")
+            if not v: continue
+            tag = ''
+            if pm is not None:
+                if k not in pm: tag = '　【新增】'
+                elif pm[k] != v: tag = f"　【已變更，原：{pm[k] or '空白'}】"
+            self.detail.insert('end', f"  {k}：{v}{tag}\n")
+        if head: self.neigh.insert('end', '關聯查詢中…')
         for arrow, rel, x in rels:
-            self.neigh.insert('end', f"{arrow} {rel}：{x['title']}" + (f"  [{x['dt']}]" if x['dt'] else ''))
+            self.neigh.insert('end', ('【新】' if pids is not None and x['id'] not in pids else '') + f"{arrow} {rel}：{x['title']}" + (f"  [{x['dt']}]" if x['dt'] else ''))
             self.neigh_ids.append(x['id'])
+    def _show_detail(self, res, secs, nid):
+        self.dhead['done'] = True
+        me, rels = res
+        old = self.dstash.pop(nid, None)
+        if not me:
+            self.detail.delete('1.0', 'end'); self.neigh.delete(0, 'end'); self.neigh_ids = []
+            self.detail.insert('end', '查無此單據（可能已作廢）'); self.cur = None; self.tl.config(text=''); self.set_act_state(); return
+        self._draw_detail(res, prev=old[1] if old else None)
+        self.dstash[nid] = (time.time(), res)
+        while len(self.dstash) > 60: self.dstash.pop(next(iter(self.dstash)))
         self.say(f'單據內容與關聯 {len(rels)} 筆（{secs:.1f} 秒，即時 ERP）')
+    def _detail_err(self, nid, msg):
+        self.dhead['done'] = True
+        old = self.dstash.get(nid)
+        if old:
+            self._draw_detail(old[1], banner=f'⚠ 更新失敗（{msg}）。目前顯示的是 {time.strftime("%H:%M:%S", time.localtime(old[0]))} 的舊資料，不是最新')
+            self.say('單據更新失敗，顯示的是舊資料')
+        else: self.say(f'查詢失敗：{msg}')
 
     def on_pick(self, e):
         sel = self.tree.selection()
@@ -332,7 +374,7 @@ class App:
             n = fail = 0
             for w in a[:20]:
                 try:
-                    me, rels = self.live.detail(w['id'], fresh=True)
+                    me, rels = self.live.detail(w['id'])
                     if not me: continue
                     w['newRels'] = [{'arrow': ar, 'rel': rl, 'id': x['id'], 'title': x['title']} for ar, rl, x in rels if x['id'] not in w['seen']]
                     w['rels'] = [x['id'] for _, _, x in rels]; w['title'] = me['title']; n += 1 if w['newRels'] else 0
@@ -354,7 +396,7 @@ class App:
             n = 0
             for w in a[:20]:
                 try:
-                    me, rels = self.live.detail(w['id'], fresh=True)
+                    me, rels = self.live.detail(w['id'])
                     if not me: continue
                     w['newRels'] = [{'arrow': ar, 'rel': rl, 'id': x['id'], 'title': x['title']} for ar, rl, x in rels if x['id'] not in w['seen']]
                     w['rels'] = [x['id'] for _, _, x in rels]; w['title'] = me['title']; n += 1 if w['newRels'] else 0

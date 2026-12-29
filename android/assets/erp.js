@@ -488,15 +488,8 @@ class Live {
   }
 
   // ---------------- 單據內容＋關聯：回傳 {me, rels:[[箭頭, 關係, record]]}；查無 me=null
-  // 2026-12-29：剛看過的單據 2 分鐘內再開（返回、跳回上一張、追蹤名單）直接用記憶體裡的結果，不再問 ERP；失敗或查無不快取。與 Python 版 detail 相同。
-  async detail(nid, fresh = false) {
-    const c = this._dc || (this._dc = new Map()), now = Date.now(), hit = c.get(nid);
-    if (hit && !fresh && now - hit.t < 120000) { c.delete(nid); c.set(nid, hit); return { me: hit.me, rels: hit.rels }; }
-    const r = await this._detailRaw(nid);
-    if (r.me) { c.set(nid, { t: now, me: r.me, rels: r.rels }); while (c.size > 60) c.delete(c.keys().next().value); }
-    return r;
-  }
-  async _detailRaw(nid) {
+  // head=true：只查單據本身、不查關聯（先顯示主體用）。每次都問 ERP，不留快取。
+  async detail(nid, head = false) {
     const p = nid.split('|'), kind = p[0], rels = [], seen = new Set();
     const add = (arrow, rel, recs) => { for (const x of recs) if (x && !seen.has(x.id)) { seen.add(x.id); rels.push([arrow, rel, x]); } };
     const runJobs = async jobs => {   // jobs: [箭頭, 關係, 類別, 條件 list 或 回傳 list/null 的 async 函式, 上限]，平行查
@@ -514,6 +507,7 @@ class Live {
     // ---- 主檔節點：列出相關單據（各類最新 30 筆）
     if (['PARTY', 'ITEM', 'WH', 'EMP', 'DEPT'].includes(kind)) {
       const code = p[1], me = this.node(kind, code); seen.add(me.id); const v = lit(code);
+      if (head) return { me, rels: [] };
       const cols = {
         PARTY: [['物料請購', 'D.PORLSV'], ['採購', 'D.PRPOVD'], ['物料採購', 'D.POPOVD'], ['採購變更', 'L.POPOVD'], ['收驗', 'H.PRVEND'],
                 ['請款', `H.APOBNO=${v} OR H.APPOVD`], ['付款', 'H.APOBCD'], ['資產取得', 'D.FASUPL'], ['資產卡', 'D.FASUPL']],
@@ -550,6 +544,7 @@ class Live {
       recs = await this.fetch(t, c, 1);
     }
     if (!recs.length) return { me: null, rels: [] };
+    if (head) return { me: recs[0], rels: [] };
     const me = recs[0]; seen.add(me.id); const r = me.raw, cp = r.CP || '', no = r.NO, sq = r.SQ, L = lit(cp);
     const jobs = [];
     const poJob = (arrow, rel, po, posq) => {
